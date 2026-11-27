@@ -31,17 +31,31 @@ function formatEta(sec) {
   return h > 0 ? `${h}h ${m}m` : `${m}m`;
 }
 
-// ETA from the average rate so far (messages or bytes, whichever the phase
-// tracks) — noisy early on, so we only show it once there's enough data to
-// be meaningful.
-function computeEta(done, total, startedAt, minDone) {
-  if (!startedAt || !total || !done || done < minDone) return null;
-  const elapsedSec = (Date.now() - new Date(startedAt)) / 1000;
-  if (elapsedSec < 8) return null;
+// ETA from the rate over the last couple of minutes of the current phase.
+// The job's own start time won't do: a large Disk spends its first ~20 minutes
+// listing folders with nothing downloaded, so an average since the start reads
+// "260h" for a job that is really pulling 60 MB/s. Samples are kept per job
+// across polls; a phase change (or the counter going back) starts over.
+const ETA_WINDOW_MS = 120_000;
+function useEta(phase, done, total, minDone) {
+  const samples = useRef({ phase: null, list: [] });
+  const now = Date.now();
+  const s = samples.current;
+  if (s.phase !== phase || (s.list.length && done < s.list[s.list.length - 1].done)) {
+    samples.current = { phase, list: [] };
+  }
+  const list = samples.current.list;
+  if (done != null && (!list.length || list[list.length - 1].done !== done || now - list[list.length - 1].t > 5000)) {
+    list.push({ t: now, done });
+  }
+  while (list.length > 2 && now - list[1].t > ETA_WINDOW_MS) list.shift();
+  if (!total || !done || done < minDone || list.length < 2) return null;
+  const first = list[0], last = list[list.length - 1];
+  const elapsedSec = (last.t - first.t) / 1000;
+  if (elapsedSec < 10) return null;
+  const rate = (last.done - first.done) / elapsedSec;
   const remaining = total - done;
-  if (remaining <= 0) return null;
-  const rate = done / elapsedSec;
-  if (rate <= 0) return null;
+  if (rate <= 0 || remaining <= 0) return null;
   return formatEta(remaining / rate);
 }
 
@@ -69,7 +83,8 @@ function ProgressBar({ job, tr }) {
   const done = isMsgPhase ? job.messages_done : job.bytes_done;
   const total = isMsgPhase ? job.messages_total : job.bytes_total;
   const pct = determinate ? Math.min(100, Math.round((done / total) * 100)) : null;
-  const eta = determinate ? computeEta(done, total, job.started_at, isMsgPhase ? 20 : 1) : null;
+  const etaText = useEta(job.phase, determinate ? done : null, total, isMsgPhase ? 20 : 1);
+  const eta = determinate ? etaText : null;
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
       <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 12, color: 'var(--text-secondary)' }}>
