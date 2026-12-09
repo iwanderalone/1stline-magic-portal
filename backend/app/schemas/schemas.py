@@ -867,6 +867,7 @@ class MailboxBackupJobResponse(BaseOrmModel):
     id: int
     email: str
     kind: str = "mail"
+    org: str = "viory"          # Yandex 360 organisation, by the address's domain
     requested_by: str
     status: str
     phase: Optional[str] = None

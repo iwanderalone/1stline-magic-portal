@@ -1,10 +1,12 @@
 import { useState, useEffect, useCallback, useRef } from 'react';
 import { api } from '../../api';
-import { Button, Badge, Toast, EmptyState, PageHeader } from '../../components/UI';
+import { Button, Badge, Toast, EmptyState, PageHeader, Tabs } from '../../components/UI';
 import { Icon } from '../../components/Icons';
 import { useLang } from '../../components/LangContext';
 
 const RUNNING = ['queued', 'running'];
+// Yandex 360 organisation of a job (the server decides it by the address's domain).
+const ORG_BADGE = { viory: { color: 'blue', label: 'Viory' }, ruptly: { color: 'green', label: 'Ruptly' } };
 
 function human(n) {
   if (n == null) return '—';
@@ -132,7 +134,7 @@ function AccountLine({ job, tr }) {
   );
 }
 
-function JobRow({ job, tr, onCancel, cancelling }) {
+function JobRow({ job, tr, onCancel, cancelling, showOrg }) {
   const [open, setOpen] = useState(false);
   const active = RUNNING.includes(job.status);
   return (
@@ -143,6 +145,7 @@ function JobRow({ job, tr, onCancel, cancelling }) {
           ? <Icon name="check" size={13} color="var(--text-muted)" />
           : <Badge color={STATUS_COLOR[job.status] || 'gray'}>{tr(`toolSt_${job.status}`) || job.status}</Badge>}
         <span style={{ fontWeight: 600, fontSize: 13 }}>{job.email}</span>
+        {showOrg && ORG_BADGE[job.org] && <Badge color={ORG_BADGE[job.org].color}>{ORG_BADGE[job.org].label}</Badge>}
         <span style={{ fontSize: 12, color: 'var(--text-muted)' }}>{tr(job.kind === 'disk' ? 'toolKindDisk' : 'toolKindMail')}</span>
         <span style={{ flex: 1 }} />
         {active && (
@@ -226,23 +229,33 @@ export default function MailboxBackupPanel() {
   const [showFailed, setShowFailed] = useState(() => {
     try { return localStorage.getItem('mbShowFailed') !== '0'; } catch { return true; }
   });
+  const [ruptly, setRuptly] = useState(false);   // second org configured → filter + badges
+  const [org, setOrg] = useState(() => {
+    try { return localStorage.getItem('mbOrg') || 'all'; } catch { return 'all'; }
+  });
+  const pickOrg = (o) => {
+    setOrg(o);
+    setPage(1);
+    try { localStorage.setItem('mbOrg', o); } catch { /* per-browser nicety only */ }
+  };
   const [busy, setBusy] = useState(false);
   const [cancellingId, setCancellingId] = useState(null);
   const [toast, setToast] = useState(null);
   const pollRef = useRef(null);
 
   useEffect(() => {
-    api('/tools/status').then(d => setEnabled(!!d?.mailbox_backup)).catch(() => setEnabled(false));
+    api('/tools/status').then(d => { setEnabled(!!d?.mailbox_backup); setRuptly(!!d?.backup_ruptly); }).catch(() => setEnabled(false));
   }, []);
 
   const loadJobs = useCallback(async () => {
     try {
-      const d = await api(`/tools/mailbox-backup/jobs?page=${page}&page_size=${PAGE_SIZE}&show_failed=${showFailed}`);
+      const orgQ = ruptly && org !== 'all' ? `&org=${org}` : '';
+      const d = await api(`/tools/mailbox-backup/jobs?page=${page}&page_size=${PAGE_SIZE}&show_failed=${showFailed}${orgQ}`);
       setJobs(d.items);
       setTotal(d.total);
       setFailedCount(d.failed ?? 0);
     } catch { /* keep last */ }
-  }, [page, showFailed]);
+  }, [page, showFailed, ruptly, org]);
 
   const toggleFailed = (on) => {
     setShowFailed(on);
@@ -369,7 +382,16 @@ export default function MailboxBackupPanel() {
 
           <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
             <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12 }}>
-              <div className="t-eyebrow">{tr('toolJobs')} ({total})</div>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
+                <div className="t-eyebrow">{tr('toolJobs')} ({total})</div>
+                {ruptly && (
+                  <Tabs
+                    tabs={[{ id: 'all', label: tr('toolOrgAll') }, { id: 'viory', label: 'Viory' }, { id: 'ruptly', label: 'Ruptly' }]}
+                    active={org}
+                    onChange={pickOrg}
+                  />
+                )}
+              </div>
               <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 13, color: 'var(--text-secondary)', cursor: 'pointer' }}>
                 <input type="checkbox" checked={showFailed} onChange={e => toggleFailed(e.target.checked)} />
                 {tr('toolShowFailed')}{failedCount > 0 && ` (${failedCount})`}
@@ -378,7 +400,7 @@ export default function MailboxBackupPanel() {
             {jobs.length === 0
               ? <div style={{ fontSize: 13, color: 'var(--text-muted)' }}>{tr('toolNoJobs')}</div>
               : jobs.map(j => (
-                  <JobRow key={j.id} job={j} tr={tr} onCancel={cancelJob} cancelling={cancellingId === j.id} />
+                  <JobRow key={j.id} job={j} tr={tr} onCancel={cancelJob} cancelling={cancellingId === j.id} showOrg={ruptly} />
                 ))}
             {total > PAGE_SIZE && (
               <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 14, paddingTop: 6 }}>

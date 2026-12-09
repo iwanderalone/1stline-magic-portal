@@ -32,7 +32,7 @@ import httpx
 
 from app.core.config import get_settings
 from app.services import mailbox_backup_service as mbs
-from app.services.yandex360 import DISK_API, EmployeeToken
+from app.services.yandex360 import DISK_API, EmployeeToken, s3_subdir
 
 logger = logging.getLogger(__name__)
 
@@ -299,7 +299,7 @@ def run_pipeline(email_addr: str, prog: mbs.JobProgress, cancel: threading.Event
 
         ts = dt.datetime.now().strftime("%Y%m%d-%H%M%S")
         name = mbs._sanitize_filename(email_addr)
-        prefix = eff("S3_DISK_PREFIX", s.S3_DISK_PREFIX).strip("/")
+        prefix = "/".join(p for p in (eff("S3_DISK_PREFIX", s.S3_DISK_PREFIX).strip("/"), s3_subdir(email_addr)) if p)
         key_prefix = f"{prefix}/{name}_{ts}" if prefix else f"{name}_{ts}"
         archive_name = f"{name}_{ts}.disk.tar.zst"
         archive_key = f"{key_prefix}/{archive_name}"

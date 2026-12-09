@@ -18,7 +18,7 @@ import json
 import logging
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Response, UploadFile
-from sqlalchemy import select, desc, func, case
+from sqlalchemy import select, desc, func, case, or_, not_, false
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.database import get_db
@@ -65,6 +65,7 @@ def _netbox_unavailable() -> HTTPException:
 def _overlay_progress(job: MailboxBackupJob) -> MailboxBackupJobResponse:
     """Merge the live in-memory progress into the DB row for running jobs."""
     resp = MailboxBackupJobResponse.model_validate(job)
+    resp.org = y360.org_for(job.email)
     prog = mbs.JOBS.get(job.id)
     if prog and job.status in ("queued", "running"):
         resp.phase = prog.phase
@@ -80,7 +81,8 @@ def _overlay_progress(job: MailboxBackupJob) -> MailboxBackupJobResponse:
 
 @router.get("/status")
 async def tools_status(_: User = Depends(get_current_user)):
-    return {"mailbox_backup": mbs.enabled() and y360.enabled(), "netbox": nbs.enabled()}
+    return {"mailbox_backup": mbs.enabled() and y360.enabled(),
+            "backup_ruptly": y360.org_enabled(y360.RUPTLY), "netbox": nbs.enabled()}
 
 
 @router.post("/mailbox-backup", response_model=list[MailboxBackupJobResponse], status_code=201)
@@ -125,12 +127,12 @@ async def start_mailbox_backup(
     unblocked: list[str] = []
     try:
         for e in blocked:
-            await asyncio.to_thread(y360.set_enabled, people[e]["id"], True)
+            await asyncio.to_thread(y360.set_enabled, people[e]["id"], True, people[e]["_org"])
             unblocked.append(e)
     except y360.Yandex360Error as exc:
         for e in unblocked:            # roll back: nothing is queued for them
             try:
-                await asyncio.to_thread(y360.set_enabled, people[e]["id"], False)
+                await asyncio.to_thread(y360.set_enabled, people[e]["id"], False, people[e]["_org"])
             except y360.Yandex360Error:
                 logger.exception("[tools] could not re-block %s after a failed batch start", e)
         raise HTTPException(status_code=400, detail=str(exc)) from exc
@@ -173,6 +175,7 @@ async def list_backup_jobs(
     page: int = Query(default=1, ge=1),
     page_size: int = Query(default=10, ge=1, le=100),
     show_failed: bool = Query(default=True),
+    org: str | None = Query(default=None, pattern="^(viory|ruptly)$"),
     db: AsyncSession = Depends(get_db),
     _: User = Depends(get_current_user),
 ):
@@ -185,10 +188,13 @@ async def list_backup_jobs(
     active_group = case((is_active, 0), else_=1)
     active_order = case((is_active, MailboxBackupJob.created_at))       # ASC within active
     finished_order = case((is_active, None), else_=MailboxBackupJob.created_at)  # DESC within finished
-    failed = (await db.execute(
-        select(func.count()).select_from(MailboxBackupJob).where(MailboxBackupJob.status == "failed")
-    )).scalar() or 0
     query = select(MailboxBackupJob)
+    if org:   # by the address's domain, as y360.org_for decides it
+        in_ruptly = or_(false(), *(func.lower(MailboxBackupJob.email).like(f"%@{d}") for d in y360.ruptly_domains()))
+        query = query.where(in_ruptly if org == "ruptly" else not_(in_ruptly))
+    failed = (await db.execute(
+        select(func.count()).select_from(query.where(MailboxBackupJob.status == "failed").subquery())
+    )).scalar() or 0
     if not show_failed:
         query = query.where(MailboxBackupJob.status != "failed")
     total = (await db.execute(select(func.count()).select_from(query.subquery()))).scalar() or 0
