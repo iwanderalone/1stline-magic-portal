@@ -82,7 +82,8 @@ def _overlay_progress(job: MailboxBackupJob) -> MailboxBackupJobResponse:
 @router.get("/status")
 async def tools_status(_: User = Depends(get_current_user)):
     return {"mailbox_backup": mbs.enabled() and y360.enabled(),
-            "backup_ruptly": y360.org_enabled(y360.RUPTLY), "netbox": nbs.enabled()}
+            "backup_ruptly": y360.org_enabled(y360.RUPTLY), "backup_domains": y360.hint_domains(),
+            "netbox": nbs.enabled()}
 
 
 @router.post("/mailbox-backup", response_model=list[MailboxBackupJobResponse], status_code=201)
