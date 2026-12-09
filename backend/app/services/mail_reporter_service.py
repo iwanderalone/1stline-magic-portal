@@ -423,6 +423,46 @@ def _rule_matches(rule: MailRoutingRule, sender: str, subject: str, body: str,
     return False
 
 
+async def apply_rule_to_existing(db, rule: MailRoutingRule, dry_run: bool = True) -> dict:
+    """Put already-received mail under a (new) user rule, as the poll would
+    have done had the rule existed then: an email moves when the rule matches
+    it and it currently sits in no rule, a built-in category, or a user rule
+    with a lower priority (a higher number). Status, comments and Telegram are
+    untouched — nothing is re-sent. The recipient isn't stored, so a
+    recipient-only condition can't match old mail.
+
+    Returns {"matched": n, "moved": n} — `moved` is what changes (or would)."""
+    if rule.is_builtin or not rule.enabled:
+        return {"matched": 0, "moved": 0}
+    rules = {r.id: r for r in (await db.execute(select(MailRoutingRule))).scalars().all()}
+
+    def outranks(current_id) -> bool:
+        """The email's current rule would still win over this one: an enabled
+        user rule with the same or a better (lower) priority."""
+        cur = rules.get(current_id)
+        return bool(cur and not cur.is_builtin and cur.enabled and cur.priority <= rule.priority)
+
+    q = select(EmailLog.id, EmailLog.sender, EmailLog.subject, EmailLog.body, EmailLog.rule_id).where(
+        EmailLog.category != "filtered")
+    if rule.mailbox_id is not None:
+        q = q.where(EmailLog.mailbox_id == rule.mailbox_id)
+    matched, move_ids = 0, []
+    for row in (await db.execute(q)).all():
+        if not _rule_matches(rule, row.sender or "", row.subject or "", row.body or ""):
+            continue
+        matched += 1
+        if row.rule_id != rule.id and not outranks(row.rule_id):
+            move_ids.append(row.id)
+    if move_ids and not dry_run:
+        from sqlalchemy import update
+        for i in range(0, len(move_ids), 1000):
+            await db.execute(update(EmailLog).where(EmailLog.id.in_(move_ids[i:i + 1000]))
+                             .values(rule_id=rule.id, category=rule.name[:50]))
+        await db.commit()
+        logger.info("[mail-reporter] rule %s applied to %d existing email(s)", rule.name, len(move_ids))
+    return {"matched": matched, "moved": len(move_ids)}
+
+
 async def _notify_rule_users(db, rule: MailRoutingRule, subject: str,
                              sender: str, mailbox_email: str) -> int:
     """DM every portal user the rule names, on their linked Telegram account.

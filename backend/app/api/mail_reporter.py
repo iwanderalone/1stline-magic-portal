@@ -21,7 +21,7 @@ from app.schemas.schemas import (
 )
 from app.services.smtp_service import send_reply, extract_address, SmtpError
 from app.services.mail_reporter_service import (
-    _test_imap_connection, check_all_mailboxes,
+    _test_imap_connection, apply_rule_to_existing, check_all_mailboxes,
 )
 from app.core.encryption import encrypt, decrypt
 
@@ -334,7 +334,19 @@ async def create_rule(
     db: AsyncSession = Depends(get_db),
     _=Depends(require_admin_or_manager),
 ):
-    rule = MailRoutingRule(**_stored(body.model_dump(mode="json")), is_builtin=False)
+    data = _stored(body.model_dump(mode="json"))
+    # A second click on Save (or a resubmitted form) must not leave two copies
+    # of the same rule — each shows up as its own category in the sidebar.
+    same = (await db.execute(select(MailRoutingRule).where(
+        MailRoutingRule.label == data.get("label"),
+        MailRoutingRule.mailbox_id.is_(None) if data.get("mailbox_id") is None
+        else MailRoutingRule.mailbox_id == data["mailbox_id"],
+    ))).scalars().all()
+    for r in same:
+        if (r.name, r.conditions or [], r.match_type, r.match_values or "") == (
+                data.get("name"), data.get("conditions") or [], data.get("match_type"), data.get("match_values") or ""):
+            raise HTTPException(status_code=409, detail=f"This rule already exists: {r.name} → {r.label}")
+    rule = MailRoutingRule(**data, is_builtin=False)
     db.add(rule)
     await db.commit()
     await db.refresh(rule)
@@ -401,6 +413,19 @@ async def test_rule(
                          sender=body.sender, recipient=body.recipient),
         results=per_condition,
     )
+
+
+@router.post("/rules/{rule_id}/apply")
+async def apply_rule(
+    rule_id: int,
+    dry_run: bool = Query(default=True),
+    db: AsyncSession = Depends(get_db),
+    _=Depends(require_admin_or_manager),
+):
+    """Put already-received mail under this rule (see apply_rule_to_existing).
+    `dry_run=true` (the default) only counts; the form asks before applying."""
+    rule = await get_or_404(db, MailRoutingRule, rule_id)
+    return await apply_rule_to_existing(db, rule, dry_run=dry_run)
 
 
 @router.delete("/rules/{rule_id}")
