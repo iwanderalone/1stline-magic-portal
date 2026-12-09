@@ -21,7 +21,7 @@ from app.schemas.schemas import (
 )
 from app.services.smtp_service import send_reply, extract_address, SmtpError
 from app.services.mail_reporter_service import (
-    _test_imap_connection, check_all_mailboxes,
+    _test_imap_connection, apply_rule_to_existing, check_all_mailboxes,
 )
 from app.core.encryption import encrypt, decrypt
 
@@ -413,6 +413,19 @@ async def test_rule(
                          sender=body.sender, recipient=body.recipient),
         results=per_condition,
     )
+
+
+@router.post("/rules/{rule_id}/apply")
+async def apply_rule(
+    rule_id: int,
+    dry_run: bool = Query(default=True),
+    db: AsyncSession = Depends(get_db),
+    _=Depends(require_admin_or_manager),
+):
+    """Put already-received mail under this rule (see apply_rule_to_existing).
+    `dry_run=true` (the default) only counts; the form asks before applying."""
+    rule = await get_or_404(db, MailRoutingRule, rule_id)
+    return await apply_rule_to_existing(db, rule, dry_run=dry_run)
 
 
 @router.delete("/rules/{rule_id}")

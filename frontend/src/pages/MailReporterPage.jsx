@@ -406,7 +406,12 @@ function MailboxModal({ mailbox, onClose, onSave }) {
 }
 
 function RuleModal({ rule, onClose, onSave, mailboxes = [] }) {
+  const { t: tr } = useLang();
   const isEdit = !!rule?.id;
+  // After a new rule is created: mail already received that it would have
+  // caught — offered once, applied only on a click.
+  const [applyOffer, setApplyOffer] = useState(null);   // { rule, matched, moved }
+  const [applying, setApplying] = useState(false);
   const isBuiltin = rule?.is_builtin ?? false;
   const isGeneral = rule?.builtin_key === 'general';
   const isBackupAlerts = rule?.builtin_key === 'backup_alerts';
@@ -483,9 +488,46 @@ function RuleModal({ rule, onClose, onSave, mailboxes = [] }) {
       const result = isEdit
         ? await api(`/mail-reporter/rules/${rule.id}`, { method: 'PATCH', body: JSON.stringify(payload) })
         : await api('/mail-reporter/rules', { method: 'POST', body: JSON.stringify(payload) });
+      if (!isEdit && result?.id && result.enabled) {
+        const count = await api(`/mail-reporter/rules/${result.id}/apply?dry_run=true`, { method: 'POST' }).catch(() => null);
+        if (count?.moved > 0) { setApplyOffer({ rule: result, ...count }); return; }
+      }
       onSave(result);
     } catch (e) { setErr(e.message || 'Save failed'); }
     finally { setSaving(false); }
+  }
+
+  const applyNow = async () => {
+    setApplying(true);
+    try {
+      await api(`/mail-reporter/rules/${applyOffer.rule.id}/apply?dry_run=false`, { method: 'POST' });
+      onSave(applyOffer.rule);
+    } catch (e) { setErr(e.message || 'Apply failed'); setApplying(false); }
+  };
+
+  if (applyOffer) {
+    return (
+      <Overlay onClose={() => onSave(applyOffer.rule)} title={tr('mailApplyTitle')}>
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+          <div style={{ fontSize: 14, lineHeight: 1.55, color: 'var(--text)' }}>
+            {tr('mailApplyText').replace('{n}', applyOffer.moved).replace('{label}', ruleLabel(applyOffer.rule))}
+          </div>
+          {applyOffer.matched > applyOffer.moved && (
+            <div style={{ fontSize: 12, color: 'var(--text-muted)' }}>
+              {tr('mailApplyKept').replace('{n}', applyOffer.matched - applyOffer.moved)}
+            </div>
+          )}
+          <div style={{ fontSize: 12, color: 'var(--text-muted)' }}>{tr('mailApplyNote')}</div>
+          {err && <div style={{ fontSize: 12, color: 'var(--danger)' }}>{err}</div>}
+          <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
+            <Button variant="ghost" onClick={() => onSave(applyOffer.rule)} disabled={applying}>{tr('mailApplySkip')}</Button>
+            <Button variant="primary" onClick={applyNow} disabled={applying}>
+              {applying ? '…' : tr('mailApplyDo').replace('{n}', applyOffer.moved)}
+            </Button>
+          </div>
+        </div>
+      </Overlay>
+    );
   }
 
   return (
