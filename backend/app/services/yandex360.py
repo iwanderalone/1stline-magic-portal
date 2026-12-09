@@ -9,7 +9,7 @@ Ported from the standalone yd2nc backup script, which uses the same app.
 Two organisations: Viory (YANDEX_ORG_ID) and, optionally, Ruptly
 (YANDEX_RUPTLY_ORG_ID + its own directory token). Which one an address
 belongs to is decided by its domain (YANDEX_RUPTLY_DOMAINS); the service
-application (client id/secret) is the same app, enabled in both.
+application is Viory's unless Ruptly's own is set (YANDEX_RUPTLY_CLIENT_ID).
 
 Everything here is synchronous: it runs inside the backup worker thread.
 """
@@ -47,6 +47,14 @@ def _org_creds(org: str) -> tuple[str, str]:
     if org == RUPTLY:
         return _cfg("YANDEX_RUPTLY_ORG_ID"), _cfg("YANDEX_RUPTLY_DIRECTORY_TOKEN")
     return _cfg("YANDEX_ORG_ID"), _cfg("YANDEX_DIRECTORY_TOKEN")
+
+
+def _client(org: str) -> tuple[str, str]:
+    """(client id, secret) of the service application for an org key —
+    Ruptly's own when set, otherwise Viory's (one app enabled in both)."""
+    if org == RUPTLY and _cfg("YANDEX_RUPTLY_CLIENT_ID"):
+        return _cfg("YANDEX_RUPTLY_CLIENT_ID"), _cfg("YANDEX_RUPTLY_CLIENT_SECRET")
+    return _cfg("YANDEX_CLIENT_ID"), _cfg("YANDEX_CLIENT_SECRET")
 
 
 def enabled() -> bool:
@@ -177,7 +185,9 @@ class EmployeeToken:
 
     def __init__(self, email: str):
         self.email = email
-        self.uid = str(find_user(email)["id"])
+        user = find_user(email)
+        self.uid = str(user["id"])
+        self.org = user.get("_org", org_for(email))
         self._lock = threading.Lock()
         self._token, self._expires = None, 0.0
 
@@ -186,8 +196,8 @@ class EmployeeToken:
             if force or not self._token or time.time() > self._expires - 300:
                 r = httpx.post(OAUTH_URL, timeout=30, data={
                     "grant_type": "urn:ietf:params:oauth:grant-type:token-exchange",
-                    "client_id": _cfg("YANDEX_CLIENT_ID"),
-                    "client_secret": _cfg("YANDEX_CLIENT_SECRET"),
+                    "client_id": _client(self.org)[0],
+                    "client_secret": _client(self.org)[1],
                     "subject_token": self.uid,
                     "subject_token_type": "urn:yandex:params:oauth:token-type:uid",
                 })

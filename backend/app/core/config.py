@@ -153,6 +153,8 @@ class Settings(BaseSettings):
     YANDEX_RUPTLY_ORG_ID: str = ""
     YANDEX_RUPTLY_DIRECTORY_TOKEN: str = ""   # Ruptly admin's token: directory:read_users + directory:write_users
     YANDEX_RUPTLY_DOMAINS: str = "ruptly.video"
+    YANDEX_RUPTLY_CLIENT_ID: str = ""         # Ruptly's own service application; empty = Viory's
+    YANDEX_RUPTLY_CLIENT_SECRET: str = ""
     MAILBOX_BACKUP_IMAP_HOST: str = "imap.yandex.ru"
     MAILBOX_BACKUP_ZSTD_LEVEL: int = 10  # 19 is very slow in-container; 10 is a good tradeoff
 
