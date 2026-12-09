@@ -77,3 +77,19 @@ def test_hint_domains(orgs):
         ("viory.video", "viory"), ("ruptly.video", "ruptly"), ("ruptly.tv", "ruptly")]
     cfg["YANDEX_RUPTLY_DIRECTORY_TOKEN"] = ""
     assert [h["domain"] for h in y.hint_domains()] == ["viory.video"]   # Ruptly not set up → not offered
+
+
+def test_ruptly_uses_its_own_service_app_when_set(orgs, monkeypatch):
+    cfg, _ = orgs
+    assert y._client(y.RUPTLY) == ("c", "s")            # falls back to Viory's
+    cfg.update(YANDEX_RUPTLY_CLIENT_ID="rc", YANDEX_RUPTLY_CLIENT_SECRET="rs")
+    assert y._client(y.RUPTLY) == ("rc", "rs")
+    assert y._client(y.VIORY) == ("c", "s")
+    sent = {}
+
+    class R:
+        status_code = 200
+        def json(self): return {"access_token": "t", "expires_in": 3600}
+    monkeypatch.setattr(y.httpx, "post", lambda url, timeout, data: sent.update(data) or R())
+    y.EmployeeToken("bob@ruptly.video").get()
+    assert sent["client_id"] == "rc" and sent["subject_token"] == "2"

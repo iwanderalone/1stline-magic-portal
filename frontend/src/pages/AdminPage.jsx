@@ -975,18 +975,20 @@ function TelegramTemplateFormOverlay({ initial, onClose, onSave }) {
 }
 
 // ─── Settings Tab ─────────────────────────────────────
-const CATEGORY_ORDER = [
-  'App & Branding', 'Security & Sessions', 'Mail Reporter', 'Telegram Bot',
-  'Zammad', 'Grafana', 'AI Assistant', 'Mailbox Backup', 'Inventory', 'Keycloak SSO',
-];
-
+// Admin → Settings: one category at a time (list on the left), split into
+// sections (e.g. one per Yandex 360 organisation). Every field says where its
+// value comes from — set here, the server environment (.env), or the code
+// default — since a value set here overrides the environment.
 function SettingsTab() {
+  const { t: tr } = useLang();
   const [fields, setFields] = useState([]);
   const [drafts, setDrafts] = useState({});   // key -> pending edited value
   const [loading, setLoading] = useState(true);
-  const [saving, setSaving] = useState(null); // category currently saving
+  const [saving, setSaving] = useState(false);
   const [toast, setToast] = useState(null);
-  const [collapsed, setCollapsed] = useState({});
+  const [active, setActive] = useState(() => {
+    try { return localStorage.getItem('adminSettingsCat') || null; } catch { return null; }
+  });
 
   const load = () => {
     setLoading(true);
@@ -997,124 +999,169 @@ function SettingsTab() {
   };
   useEffect(() => { load(); }, []);
 
-  const byCategory = useMemo(() => {
-    const groups = {};
-    for (const f of fields) (groups[f.category] ||= []).push(f);
-    return groups;
+  // Categories and sections keep the registry's order.
+  const categories = useMemo(() => {
+    const out = [];
+    for (const f of fields) {
+      let c = out.find(x => x.name === f.category);
+      if (!c) out.push(c = { name: f.category, sections: [] });
+      let sec = c.sections.find(x => x.name === (f.section || ''));
+      if (!sec) c.sections.push(sec = { name: f.section || '', fields: [] });
+      sec.fields.push(f);
+    }
+    return out;
   }, [fields]);
 
+  const current = categories.find(c => c.name === active) || categories[0];
+  const pick = (name) => {
+    setActive(name);
+    try { localStorage.setItem('adminSettingsCat', name); } catch { /* per-browser nicety only */ }
+  };
+  const has = (key) => Object.prototype.hasOwnProperty.call(drafts, key);
+  const dirty = (c) => c.sections.some(s => s.fields.some(f => has(f.key) && !(f.is_secret && drafts[f.key] === '')));
   const setDraft = (key, value) => setDrafts(d => ({ ...d, [key]: value }));
 
-  const saveCategory = async (category) => {
-    const catFields = byCategory[category] || [];
+  const save = async () => {
+    if (!current) return;
     const changed = {};
-    for (const f of catFields) {
-      if (Object.prototype.hasOwnProperty.call(drafts, f.key)) changed[f.key] = drafts[f.key];
-    }
-    if (Object.keys(changed).length === 0) return;
-    setSaving(category);
+    // null = "Reset" (clear the override). A secret typed and erased again is
+    // left alone, not cleared — only the Reset link clears one.
+    current.sections.forEach(s => s.fields.forEach(f => {
+      if (!has(f.key) || (f.is_secret && drafts[f.key] === '')) return;
+      changed[f.key] = drafts[f.key];
+    }));
+    if (!Object.keys(changed).length) return;
+    setSaving(true);
     try {
       await api('/admin/settings', { method: 'PATCH', body: JSON.stringify({ values: changed }) });
-      setToast({ message: `Saved ${category}`, type: 'success' });
+      setToast({ message: tr('setSaved'), type: 'success' });
       load();
     } catch (e) {
       setToast({ message: e.message, type: 'error' });
     } finally {
-      setSaving(null);
+      setSaving(false);
     }
   };
 
-  if (loading) return <div style={{ padding: 40, textAlign: 'center', color: 'var(--text-muted)' }}>Loading…</div>;
-
-  const categories = CATEGORY_ORDER.filter(c => byCategory[c]?.length);
+  if (loading && !fields.length) return <div style={{ padding: 40, textAlign: 'center', color: 'var(--text-muted)' }}>{tr('loading')}</div>;
+  if (!current) return null;
+  const isDirty = dirty(current);
 
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+    <div style={{ display: 'grid', gridTemplateColumns: '210px 1fr', gap: 20, alignItems: 'start' }}>
       {toast && <Toast message={toast.message} type={toast.type} onClose={() => setToast(null)} />}
-      {categories.map(category => {
-        const catFields = byCategory[category];
-        const isCollapsed = collapsed[category];
-        const hasChanges = catFields.some(f => Object.prototype.hasOwnProperty.call(drafts, f.key));
-        return (
-          <Card key={category} style={{ padding: 0 }}>
-            <button
-              onClick={() => setCollapsed(c => ({ ...c, [category]: !c[category] }))}
-              style={{
-                width: '100%', display: 'flex', alignItems: 'center', gap: 8,
-                padding: '12px 16px', background: 'none', border: 'none', cursor: 'pointer',
-                fontFamily: 'inherit', textAlign: 'left',
-              }}
-            >
-              <Icon name={isCollapsed ? 'chevronRight' : 'chevronDown'} size={13} color="var(--text-muted)" />
-              <span className="t-h4" style={{ flex: 1 }}>{category}</span>
-              {hasChanges && <Badge color="yellow">unsaved</Badge>}
+
+      <nav style={{ display: 'flex', flexDirection: 'column', gap: 2, position: 'sticky', top: 12 }}>
+        {categories.map(c => {
+          const on = c.name === current.name;
+          return (
+            <button key={c.name} type="button" onClick={() => pick(c.name)} style={{
+              display: 'flex', alignItems: 'center', gap: 8, padding: '8px 12px',
+              border: 'none', borderRadius: 'var(--radius-sm)', cursor: 'pointer',
+              background: on ? 'var(--surface-alt)' : 'transparent',
+              color: on ? 'var(--text)' : 'var(--text-secondary)',
+              fontSize: 13, fontWeight: on ? 600 : 500, fontFamily: 'inherit', textAlign: 'left',
+            }}>
+              <span style={{ flex: 1 }}>{c.name}</span>
+              {dirty(c) && <span title={tr('setUnsaved')} style={{ width: 6, height: 6, borderRadius: 3, background: 'var(--warning)' }} />}
             </button>
-            {!isCollapsed && (
-              <div style={{ padding: '4px 16px 16px', display: 'flex', flexDirection: 'column', gap: 12 }}>
-                {catFields.map(f => (
-                  <SettingField key={f.key} field={f} value={drafts[f.key]} onChange={v => setDraft(f.key, v)} />
+          );
+        })}
+      </nav>
+
+      <Card style={{ padding: 0 }}>
+        <div style={{ padding: '16px 20px 12px', borderBottom: '1px solid var(--border)' }}>
+          <div className="t-h4">{current.name}</div>
+          <div style={{ fontSize: 12, color: 'var(--text-muted)', marginTop: 4, lineHeight: 1.5 }}>{tr('setLegend')}</div>
+        </div>
+        <div style={{ padding: '4px 20px 8px' }}>
+          {current.sections.map(sec => (
+            <section key={sec.name || '_'} style={{ padding: '14px 0', borderBottom: '1px solid var(--border)' }}>
+              {sec.name && <div className="t-eyebrow" style={{ marginBottom: 12 }}>{sec.name}</div>}
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
+                {sec.fields.map(f => (
+                  <SettingField key={f.key} field={f} value={drafts[f.key]} edited={has(f.key)} onChange={v => setDraft(f.key, v)} tr={tr} />
                 ))}
-                <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
-                  <Button size="sm" onClick={() => saveCategory(category)} disabled={!hasChanges || saving === category}>
-                    {saving === category ? 'Saving…' : 'Save'}
-                  </Button>
-                </div>
               </div>
-            )}
-          </Card>
-        );
-      })}
+            </section>
+          ))}
+        </div>
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'flex-end', gap: 10, padding: '12px 20px' }}>
+          {isDirty && <span style={{ fontSize: 12, color: 'var(--warning)' }}>{tr('setUnsaved')}</span>}
+          {isDirty && <Button variant="ghost" size="sm" onClick={() => setDrafts({})}>{tr('setDiscard')}</Button>}
+          <Button size="sm" variant="primary" onClick={save} disabled={!isDirty || saving}>
+            {saving ? tr('setSaving') : tr('setSave')}
+          </Button>
+        </div>
+      </Card>
     </div>
   );
 }
 
-function SettingField({ field, value, onChange }) {
-  const label = (
-    <span style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-      {field.label}
-      {field.requires_restart && (
-        <span style={{ fontSize: 10, color: 'var(--text-muted)', fontFamily: 'var(--font-mono)' }}>(restart required)</span>
+// Where a value comes from: muted text, the override in the accent colour.
+function SourceTag({ field, edited, value, tr }) {
+  if (edited) return <span style={{ fontSize: 11, color: 'var(--warning)' }}>{tr(value === null ? 'setSrcResetting' : 'setSrcEdited')}</span>;
+  const map = {
+    admin: [tr('setSrcAdmin'), 'var(--accent)'],
+    env: [tr('setSrcEnv'), 'var(--text-secondary)'],
+    default: [tr('setSrcDefault'), 'var(--text-muted)'],
+    unset: [tr('setSrcUnset'), 'var(--text-muted)'],
+  };
+  const [text, color] = map[field.source] || map.default;
+  return <span style={{ fontSize: 11, color }}>{text}</span>;
+}
+
+function SettingField({ field, value, edited, onChange, tr }) {
+  // Clearing an override falls back to the environment (or the default).
+  const canReset = field.source === 'admin' && !edited;
+  const head = (
+    <div style={{ display: 'flex', alignItems: 'baseline', gap: 8, flexWrap: 'wrap' }}>
+      <span style={{ fontSize: 13, fontWeight: 500, color: 'var(--text)' }}>{field.label}</span>
+      <SourceTag field={field} edited={edited} value={value} tr={tr} />
+      {field.requires_restart && <span style={{ fontSize: 11, color: 'var(--text-muted)' }}>· {tr('setRestart')}</span>}
+      <span style={{ flex: 1 }} />
+      {canReset && (
+        <button type="button" onClick={() => onChange(null)} style={{
+          border: 'none', background: 'none', padding: 0, cursor: 'pointer',
+          fontSize: 12, color: 'var(--text-secondary)', fontFamily: 'inherit', textDecoration: 'underline',
+        }}>{tr('setReset')}</button>
       )}
-    </span>
+    </div>
   );
+  const hint = field.hint && <div style={{ fontSize: 12, color: 'var(--text-muted)' }}>{field.hint}</div>;
 
   if (field.type === 'bool') {
-    const current = value !== undefined ? value === 'true' : field.value === 'true';
-    return (
-      <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 13, color: 'var(--text-secondary)' }}>
-        <input type="checkbox" checked={current} onChange={e => onChange(e.target.checked ? 'true' : 'false')} />
-        {label}
-      </label>
-    );
-  }
-
-  if (field.is_secret) {
+    const current = edited && value !== null ? value === 'true' : field.value === 'true';
     return (
       <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
-        <div className="t-eyebrow">{label}</div>
-        <div style={{ display: 'flex', gap: 8 }}>
-          <Input
-            type="password"
-            value={value ?? ''}
-            onChange={e => onChange(e.target.value)}
-            placeholder={field.is_set ? 'Configured — leave blank to keep'
-              : field.env_set ? 'Set in the server environment — type to override' : 'Not set'}
-            style={{ flex: 1 }}
-          />
-          {field.is_set && (
-            <Button variant="ghost" size="sm" onClick={() => onChange('')}>Clear</Button>
-          )}
-        </div>
+        <label style={{ display: 'flex', alignItems: 'center', gap: 8, cursor: 'pointer' }}>
+          <input type="checkbox" checked={current} onChange={e => onChange(e.target.checked ? 'true' : 'false')} />
+          {head}
+        </label>
+        {hint}
       </div>
     );
   }
 
+  const placeholder = field.is_secret
+    ? (edited && value === null ? tr('setPhWillClear')
+      : field.source === 'admin' ? tr('setPhSecretAdmin')
+      : field.source === 'env' ? tr('setPhSecretEnv') : tr('setPhSecretUnset'))
+    : (edited && value === null ? tr('setPhWillClear') : '');
+
   return (
-    <Input
-      label={label}
-      type={field.type === 'int' ? 'number' : 'text'}
-      value={value !== undefined ? value : (field.value ?? '')}
-      onChange={e => onChange(e.target.value)}
-    />
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+      {head}
+      <Input
+        type={field.is_secret ? 'password' : field.type === 'int' ? 'number' : 'text'}
+        value={edited ? (value ?? '') : (field.is_secret ? '' : (field.value ?? ''))}
+        onChange={e => onChange(e.target.value)}
+        placeholder={placeholder}
+        autoComplete={field.is_secret ? 'new-password' : 'off'}
+        spellCheck={false}
+        style={field.is_secret || /_ID$|TOKEN|SECRET|KEY/.test(field.key) ? { fontFamily: 'var(--font-mono)' } : undefined}
+      />
+      {hint}
+    </div>
   );
 }

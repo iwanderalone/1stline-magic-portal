@@ -1080,6 +1080,9 @@ class SettingFieldResponse(BaseModel):
     type: str
     is_secret: bool
     requires_restart: bool = False
+    section: Optional[str] = None   # sub-heading inside the category
+    hint: Optional[str] = None
+    source: str = "default"         # admin | env | default (secret and unset: "unset")
     value: Optional[str] = None     # only populated for non-secret fields
     is_set: Optional[bool] = None   # only populated for secret fields
     env_set: Optional[bool] = None  # secret fields: a value comes from the server environment

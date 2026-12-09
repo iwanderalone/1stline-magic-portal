@@ -3,7 +3,9 @@ defaults at runtime. Drives both the Admin > Settings API and frontend form.
 
 Each entry:
   key              — matches a Settings field name in config.py
-  category         — groups fields in the admin UI
+  category         — groups fields in the admin UI (one page per category)
+  section          — optional sub-heading inside a category (e.g. one per organisation)
+  hint             — optional one-line explanation under the field
   label            — human-readable field label
   type             — "str" | "int" | "bool"
   is_secret        — encrypted at rest, never echoed back to the client
@@ -68,23 +70,36 @@ SETTINGS_REGISTRY = [
     {"key": "AI_MODEL", "category": "AI Assistant", "label": "OpenAI-compatible model (e.g. gemma4:26b)", "type": "str"},
     {"key": "AI_REASONING", "category": "AI Assistant", "label": "Thinking effort: none / low / medium / high (empty = model default)", "type": "str"},
 
-    # ── Mailbox Backup (S3) ─────────────────────────────────────────
-    {"key": "S3_ACCESS_KEY_ID", "category": "Mailbox Backup", "label": "S3 access key ID", "type": "str", "is_secret": True},
-    {"key": "S3_SECRET_ACCESS_KEY", "category": "Mailbox Backup", "label": "S3 secret access key", "type": "str", "is_secret": True},
-    {"key": "S3_STORAGE_CLASS", "category": "Mailbox Backup", "label": "S3 storage class", "type": "str"},
-    {"key": "S3_PREFIX", "category": "Mailbox Backup", "label": "S3 key prefix (mail)", "type": "str"},
-    {"key": "S3_DISK_PREFIX", "category": "Mailbox Backup", "label": "S3 key prefix (Disk)", "type": "str"},
-    {"key": "YANDEX_ORG_ID", "category": "Mailbox Backup", "label": "Yandex 360 organisation ID", "type": "str"},
-    {"key": "YANDEX_DIRECTORY_TOKEN", "category": "Mailbox Backup", "label": "Yandex 360 directory token (directory:read_users + directory:write_users)", "type": "str", "is_secret": True},
-    {"key": "YANDEX_CLIENT_ID", "category": "Mailbox Backup", "label": "Service application ClientID", "type": "str"},
-    {"key": "YANDEX_CLIENT_SECRET", "category": "Mailbox Backup", "label": "Service application Client secret", "type": "str", "is_secret": True},
-    {"key": "YANDEX_DOMAINS", "category": "Mailbox Backup", "label": "Viory: email domains, comma-separated (address hints in the backup form)", "type": "str"},
-    {"key": "YANDEX_RUPTLY_ORG_ID", "category": "Mailbox Backup", "label": "Ruptly: Yandex 360 organisation ID", "type": "str"},
-    {"key": "YANDEX_RUPTLY_DIRECTORY_TOKEN", "category": "Mailbox Backup", "label": "Ruptly: directory token (a Ruptly admin's, directory:read_users + directory:write_users)", "type": "str", "is_secret": True},
-    {"key": "YANDEX_RUPTLY_DOMAINS", "category": "Mailbox Backup", "label": "Ruptly: email domains, comma-separated (archives go to a Ruptly/ folder)", "type": "str"},
-    {"key": "S3_REGION", "category": "Mailbox Backup", "label": "S3 region", "type": "str"},
-    {"key": "MAILBOX_BACKUP_IMAP_HOST", "category": "Mailbox Backup", "label": "IMAP host to back up from", "type": "str"},
-    {"key": "MAILBOX_BACKUP_ZSTD_LEVEL", "category": "Mailbox Backup", "label": "zstd compression level", "type": "int"},
+    # ── Mailbox Backup ──────────────────────────────────────────────
+    {"key": "S3_ACCESS_KEY_ID", "category": "Mailbox Backup", "section": "S3 storage", "label": "S3 access key ID", "type": "str", "is_secret": True},
+    {"key": "S3_SECRET_ACCESS_KEY", "category": "Mailbox Backup", "section": "S3 storage", "label": "S3 secret access key", "type": "str", "is_secret": True},
+    {"key": "S3_REGION", "category": "Mailbox Backup", "section": "S3 storage", "label": "S3 region", "type": "str"},
+    {"key": "S3_STORAGE_CLASS", "category": "Mailbox Backup", "section": "S3 storage", "label": "S3 storage class", "type": "str"},
+    {"key": "S3_PREFIX", "category": "Mailbox Backup", "section": "S3 storage", "label": "Folder for mail archives", "type": "str",
+     "hint": "Ruptly archives go to a Ruptly/ subfolder of it"},
+    {"key": "S3_DISK_PREFIX", "category": "Mailbox Backup", "section": "S3 storage", "label": "Folder for Disk archives", "type": "str",
+     "hint": "Ruptly archives go to a Ruptly/ subfolder of it"},
+
+    {"key": "YANDEX_ORG_ID", "category": "Mailbox Backup", "section": "Viory — Yandex 360", "label": "Organisation ID", "type": "str"},
+    {"key": "YANDEX_DIRECTORY_TOKEN", "category": "Mailbox Backup", "section": "Viory — Yandex 360", "label": "Directory token", "type": "str", "is_secret": True,
+     "hint": "An org admin's OAuth token with directory:read_users + directory:write_users"},
+    {"key": "YANDEX_CLIENT_ID", "category": "Mailbox Backup", "section": "Viory — Yandex 360", "label": "Service application ClientID", "type": "str",
+     "hint": "Scopes cloud_api:disk.read + mail:imap_ro"},
+    {"key": "YANDEX_CLIENT_SECRET", "category": "Mailbox Backup", "section": "Viory — Yandex 360", "label": "Service application Client secret", "type": "str", "is_secret": True},
+    {"key": "YANDEX_DOMAINS", "category": "Mailbox Backup", "section": "Viory — Yandex 360", "label": "Email domains", "type": "str",
+     "hint": "Comma-separated; offered as address hints in the backup form"},
+
+    {"key": "YANDEX_RUPTLY_ORG_ID", "category": "Mailbox Backup", "section": "Ruptly — Yandex 360", "label": "Organisation ID", "type": "str"},
+    {"key": "YANDEX_RUPTLY_DIRECTORY_TOKEN", "category": "Mailbox Backup", "section": "Ruptly — Yandex 360", "label": "Directory token", "type": "str", "is_secret": True,
+     "hint": "A Ruptly admin's OAuth token with directory:read_users + directory:write_users"},
+    {"key": "YANDEX_RUPTLY_CLIENT_ID", "category": "Mailbox Backup", "section": "Ruptly — Yandex 360", "label": "Service application ClientID", "type": "str",
+     "hint": "Empty = Viory's service application (only if it is enabled in Ruptly too)"},
+    {"key": "YANDEX_RUPTLY_CLIENT_SECRET", "category": "Mailbox Backup", "section": "Ruptly — Yandex 360", "label": "Service application Client secret", "type": "str", "is_secret": True},
+    {"key": "YANDEX_RUPTLY_DOMAINS", "category": "Mailbox Backup", "section": "Ruptly — Yandex 360", "label": "Email domains", "type": "str",
+     "hint": "Comma-separated; addresses on these domains are backed up through Ruptly"},
+
+    {"key": "MAILBOX_BACKUP_IMAP_HOST", "category": "Mailbox Backup", "section": "Options", "label": "IMAP host to back up from", "type": "str"},
+    {"key": "MAILBOX_BACKUP_ZSTD_LEVEL", "category": "Mailbox Backup", "section": "Options", "label": "zstd compression level", "type": "int"},
 
     # ── Inventory (NetBox) ──────────────────────────────────────────
     {"key": "NETBOX_API_TOKEN", "category": "Inventory", "label": "NetBox API token", "type": "str", "is_secret": True},
