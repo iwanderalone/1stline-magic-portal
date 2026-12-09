@@ -196,12 +196,13 @@ function JobRow({ job, tr, onCancel, cancelling, showOrg }) {
 }
 
 function parseBatch(text) {
-  // Logins or addresses, one per line (commas and spaces work too). '#' starts a comment.
+  // Full addresses only, one per line (commas and spaces work too). '#' starts a comment.
+  // A bare login is refused: the same login can exist in Viory and Ruptly.
   const logins = [];
   const errors = [];
   text.split('\n').forEach((raw, i) => {
     raw.split('#')[0].split(/[\s,;]+/).filter(Boolean).forEach(tok => {
-      if (/^[^\s@:]+(@[^\s@:]+\.[^\s@:]+)?$/.test(tok)) logins.push(tok);
+      if (/^[^\s@:]+@[^\s@:]+\.[^\s@:]+$/.test(tok)) logins.push(tok);
       else errors.push(i + 1);
     });
   });
