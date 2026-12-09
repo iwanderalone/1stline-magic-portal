@@ -148,6 +148,7 @@ class Settings(BaseSettings):
     YANDEX_DIRECTORY_TOKEN: str = ""      # OAuth token: directory:read_users (email → uid) + directory:write_users (block/unblock)
     YANDEX_CLIENT_ID: str = ""            # the service application (cloud_api:disk.read, mail:imap_ro)
     YANDEX_CLIENT_SECRET: str = ""
+    YANDEX_DOMAINS: str = "viory.video"       # Viory's email domains — offered in the backup form's address hints
     # Second Yandex 360 organisation (same service application, enabled there too)
     YANDEX_RUPTLY_ORG_ID: str = ""
     YANDEX_RUPTLY_DIRECTORY_TOKEN: str = ""   # Ruptly admin's token: directory:read_users + directory:write_users

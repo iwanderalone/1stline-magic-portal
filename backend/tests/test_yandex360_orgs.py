@@ -10,6 +10,7 @@ CFG = {
     "YANDEX_CLIENT_ID": "c", "YANDEX_CLIENT_SECRET": "s",
     "YANDEX_RUPTLY_ORG_ID": "8269342", "YANDEX_RUPTLY_DIRECTORY_TOKEN": "tr",
     "YANDEX_RUPTLY_DOMAINS": "ruptly.video, @ruptly.tv",
+    "YANDEX_DOMAINS": "viory.video",
 }
 
 DIRS = {
@@ -68,3 +69,11 @@ def test_ruptly_not_configured(orgs):
     with pytest.raises(y.Yandex360Error):
         y.find_user("bob@ruptly.video")
     assert y.find_user("anna@viory.video")["_org"] == y.VIORY
+
+
+def test_hint_domains(orgs):
+    cfg, _ = orgs
+    assert [(h["domain"], h["org"]) for h in y.hint_domains()] == [
+        ("viory.video", "viory"), ("ruptly.video", "ruptly"), ("ruptly.tv", "ruptly")]
+    cfg["YANDEX_RUPTLY_DIRECTORY_TOKEN"] = ""
+    assert [h["domain"] for h in y.hint_domains()] == ["viory.video"]   # Ruptly not set up → not offered

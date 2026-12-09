@@ -195,6 +195,142 @@ function JobRow({ job, tr, onCancel, cancelling, showOrg }) {
   );
 }
 
+// ── Address hints ──────────────────────────────────────────────────────────
+// Type a name and the domains drop down under it (as on exchange sign-up
+// forms): click, Enter or Tab completes it to name@domain. Arrows move.
+const TOKEN_SEP = /[\s,;]/;
+
+function tokenAt(text, caret) {
+  let a = caret;
+  while (a > 0 && !TOKEN_SEP.test(text[a - 1])) a -= 1;
+  let b = caret;
+  while (b < text.length && !TOKEN_SEP.test(text[b])) b += 1;
+  return { a, b, tok: text.slice(a, b) };
+}
+
+function addressHints(text, caret, domains) {
+  if (!domains.length || caret == null) return null;
+  const { a, b, tok } = tokenAt(text, caret);
+  if (!tok || caret !== b) return null;                        // only while typing at the end of a word
+  const lineStart = text.lastIndexOf('\n', a - 1) + 1;
+  if (text.slice(lineStart, a).includes('#')) return null;      // inside a comment
+  const at = tok.indexOf('@');
+  const local = at < 0 ? tok : tok.slice(0, at);
+  const part = at < 0 ? '' : tok.slice(at + 1).toLowerCase();
+  if (!local || /[@:#]/.test(local)) return null;
+  const items = domains
+    .filter(d => d.domain.startsWith(part) && d.domain !== part)
+    .map(d => ({ ...d, local, address: `${local}@${d.domain}` }));
+  return items.length ? { a, b, items } : null;
+}
+
+// Pixel position of a character inside a textarea, via an off-screen copy
+// with the same box and font.
+function caretCoords(el, index) {
+  const cs = window.getComputedStyle(el);
+  const div = document.createElement('div');
+  for (const p of ['boxSizing', 'width', 'padding', 'border', 'fontFamily', 'fontSize', 'fontWeight',
+    'lineHeight', 'letterSpacing', 'wordSpacing', 'tabSize']) div.style[p] = cs[p];
+  Object.assign(div.style, { position: 'absolute', visibility: 'hidden', whiteSpace: 'pre-wrap', wordWrap: 'break-word', top: '0', left: '-9999px' });
+  div.textContent = el.value.slice(0, index);
+  const mark = document.createElement('span');
+  mark.textContent = '​';
+  div.appendChild(mark);
+  document.body.appendChild(div);
+  const out = { top: mark.offsetTop - el.scrollTop, left: mark.offsetLeft - el.scrollLeft, line: parseFloat(cs.lineHeight) || 20 };
+  document.body.removeChild(div);
+  return out;
+}
+
+function AddressBatchInput({ value, onChange, domains, placeholder, style }) {
+  const ref = useRef(null);
+  const [caret, setCaret] = useState(null);
+  const [focused, setFocused] = useState(false);
+  const [dismissed, setDismissed] = useState(false);   // Esc hides until the text changes
+  const [active, setActive] = useState(0);
+  const hints = focused && !dismissed ? addressHints(value, caret, domains) : null;
+  const pos = hints && ref.current ? caretCoords(ref.current, hints.a) : null;
+
+  useEffect(() => { setActive(0); }, [hints?.a, hints?.items.length]);
+
+  const syncCaret = () => setCaret(ref.current?.selectionStart ?? null);
+
+  const accept = (item) => {
+    const atEnd = hints.b >= value.length;
+    const insert = item.address + (atEnd ? '\n' : '');
+    const next = value.slice(0, hints.a) + insert + value.slice(hints.b);
+    const at = hints.a + insert.length;
+    onChange(next);
+    setCaret(at);
+    requestAnimationFrame(() => { ref.current?.focus(); ref.current?.setSelectionRange(at, at); });
+  };
+
+  const onKeyDown = (e) => {
+    if (!hints) return;
+    const n = hints.items.length;
+    if (e.key === 'ArrowDown') { e.preventDefault(); setActive(i => (i + 1) % n); }
+    else if (e.key === 'ArrowUp') { e.preventDefault(); setActive(i => (i - 1 + n) % n); }
+    else if (e.key === 'Enter' || e.key === 'Tab') { e.preventDefault(); accept(hints.items[Math.min(active, n - 1)]); }
+    else if (e.key === 'Escape') { e.preventDefault(); setDismissed(true); }
+  };
+
+  return (
+    <div style={{ position: 'relative' }}>
+      <textarea
+        ref={ref}
+        value={value}
+        onChange={e => { onChange(e.target.value); setCaret(e.target.selectionStart); setDismissed(false); }}
+        onKeyDown={onKeyDown}
+        onKeyUp={e => { if (!['ArrowDown', 'ArrowUp', 'Enter', 'Tab', 'Escape'].includes(e.key) || !hints) syncCaret(); }}
+        onClick={syncCaret}
+        onScroll={syncCaret}
+        onFocus={() => { setFocused(true); syncCaret(); }}
+        onBlur={() => setFocused(false)}
+        rows={4}
+        placeholder={placeholder}
+        spellCheck={false}
+        autoComplete="off"
+        style={{ ...style, width: '100%', boxSizing: 'border-box' }}
+      />
+      {hints && pos && (
+        <div role="listbox" style={{
+          position: 'absolute', zIndex: 950,
+          top: pos.top + pos.line + 4,
+          left: Math.max(0, Math.min(pos.left - 8, (ref.current?.clientWidth || 400) - 280)),
+          minWidth: 260, padding: 4,
+          background: 'var(--surface-elevated)', border: '1px solid var(--border)',
+          borderRadius: 'var(--radius)', boxShadow: 'var(--shadow-lg)',
+          animation: 'fadeUp 160ms var(--ease-entry)',
+        }}>
+          {hints.items.map((it, i) => (
+            <button
+              key={it.domain} type="button" role="option" aria-selected={i === active}
+              onMouseDown={e => { e.preventDefault(); accept(it); }}
+              onMouseEnter={() => setActive(i)}
+              style={{
+                display: 'flex', alignItems: 'center', gap: 10, width: '100%',
+                padding: '7px 10px', border: 'none', borderRadius: 'var(--radius-sm)',
+                background: i === active ? 'var(--surface-alt)' : 'transparent',
+                color: 'var(--text)', fontSize: 13, fontFamily: 'var(--font-mono)',
+                textAlign: 'left', cursor: 'pointer',
+              }}
+            >
+              <span style={{ flex: 1, whiteSpace: 'nowrap' }}>
+                <span style={{ fontWeight: 600 }}>{it.local}</span>
+                <span style={{ color: 'var(--text-secondary)' }}>@{it.domain}</span>
+              </span>
+              {ORG_BADGE[it.org] && <Badge color={ORG_BADGE[it.org].color}>{ORG_BADGE[it.org].label}</Badge>}
+            </button>
+          ))}
+          <div style={{ padding: '4px 10px 2px', fontSize: 11, color: 'var(--text-muted)', fontFamily: 'var(--font-sans)' }}>
+            ↑↓ · Enter / Tab · Esc
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
 function parseBatch(text) {
   // Full addresses only, one per line (commas and spaces work too). '#' starts a comment.
   // A bare login is refused: the same login can exist in Viory and Ruptly.
@@ -231,6 +367,7 @@ export default function MailboxBackupPanel() {
     try { return localStorage.getItem('mbShowFailed') !== '0'; } catch { return true; }
   });
   const [ruptly, setRuptly] = useState(false);   // second org configured → filter + badges
+  const [domains, setDomains] = useState([]);     // [{domain, org}] offered as address hints
   const [org, setOrg] = useState(() => {
     try { return localStorage.getItem('mbOrg') || 'all'; } catch { return 'all'; }
   });
@@ -245,7 +382,7 @@ export default function MailboxBackupPanel() {
   const pollRef = useRef(null);
 
   useEffect(() => {
-    api('/tools/status').then(d => { setEnabled(!!d?.mailbox_backup); setRuptly(!!d?.backup_ruptly); }).catch(() => setEnabled(false));
+    api('/tools/status').then(d => { setEnabled(!!d?.mailbox_backup); setRuptly(!!d?.backup_ruptly); setDomains(d?.backup_domains || []); }).catch(() => setEnabled(false));
   }, []);
 
   const loadJobs = useCallback(async () => {
@@ -335,13 +472,11 @@ export default function MailboxBackupPanel() {
           }}>
             <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
               <label className="t-eyebrow">{tr('toolBatchLbl')}</label>
-              <textarea
+              <AddressBatchInput
                 value={batchText}
-                onChange={e => setBatchText(e.target.value)}
-                rows={4}
+                onChange={setBatchText}
+                domains={domains}
                 placeholder={tr('toolBatchPlaceholder')}
-                spellCheck={false}
-                autoComplete="off"
                 style={{ ...inputStyle, fontFamily: 'var(--font-mono)', resize: 'vertical', lineHeight: 1.6 }}
               />
               <div style={{ fontSize: 12, color: parsed.errors.length ? 'var(--danger)' : 'var(--text-muted)' }}>

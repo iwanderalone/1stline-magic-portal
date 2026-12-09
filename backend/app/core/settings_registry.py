@@ -78,6 +78,7 @@ SETTINGS_REGISTRY = [
     {"key": "YANDEX_DIRECTORY_TOKEN", "category": "Mailbox Backup", "label": "Yandex 360 directory token (directory:read_users + directory:write_users)", "type": "str", "is_secret": True},
     {"key": "YANDEX_CLIENT_ID", "category": "Mailbox Backup", "label": "Service application ClientID", "type": "str"},
     {"key": "YANDEX_CLIENT_SECRET", "category": "Mailbox Backup", "label": "Service application Client secret", "type": "str", "is_secret": True},
+    {"key": "YANDEX_DOMAINS", "category": "Mailbox Backup", "label": "Viory: email domains, comma-separated (address hints in the backup form)", "type": "str"},
     {"key": "YANDEX_RUPTLY_ORG_ID", "category": "Mailbox Backup", "label": "Ruptly: Yandex 360 organisation ID", "type": "str"},
     {"key": "YANDEX_RUPTLY_DIRECTORY_TOKEN", "category": "Mailbox Backup", "label": "Ruptly: directory token (a Ruptly admin's, directory:read_users + directory:write_users)", "type": "str", "is_secret": True},
     {"key": "YANDEX_RUPTLY_DOMAINS", "category": "Mailbox Backup", "label": "Ruptly: email domains, comma-separated (archives go to a Ruptly/ folder)", "type": "str"},

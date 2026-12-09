@@ -58,8 +58,22 @@ def org_enabled(org: str) -> bool:
     return enabled() and all(_org_creds(org))
 
 
+def _domains(key: str) -> list[str]:
+    return list(dict.fromkeys(d.strip().lower().lstrip("@") for d in _cfg(key).split(",") if d.strip()))
+
+
 def ruptly_domains() -> set[str]:
-    return {d.strip().lower().lstrip("@") for d in _cfg("YANDEX_RUPTLY_DOMAINS").split(",") if d.strip()}
+    return set(_domains("YANDEX_RUPTLY_DOMAINS"))
+
+
+def hint_domains() -> list[dict]:
+    """Domains the backup form offers to complete a typed name with — Viory's,
+    then Ruptly's once that org is set up — each with its org."""
+    out = [{"domain": d, "org": VIORY} for d in _domains("YANDEX_DOMAINS")]
+    if org_enabled(RUPTLY):
+        seen = {h["domain"] for h in out}
+        out += [{"domain": d, "org": RUPTLY} for d in _domains("YANDEX_RUPTLY_DOMAINS") if d not in seen]
+    return out
 
 
 def org_for(email: str) -> str:
