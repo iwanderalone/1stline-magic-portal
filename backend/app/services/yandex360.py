@@ -108,8 +108,8 @@ def _load_users(org_key: str) -> dict[str, dict]:
 
 def find_user(email: str, allow_blocked: bool = False) -> dict:
     """The directory entry for a login or an address (primary or alias); its
-    `_org` says which organisation it is in. A bare login is looked up in Viory,
-    then in Ruptly. A blocked account is refused unless `allow_blocked` — the
+    `_org` says which organisation it is in. A bare login means Viory, and is
+    refused if Ruptly has it too (or only Ruptly has it). A blocked account is refused unless `allow_blocked` — the
     backup unblocks it itself (see set_enabled)."""
     def _lookup(org_key: str, force: bool) -> dict | None:
         with _users_lock:
@@ -119,19 +119,31 @@ def find_user(email: str, allow_blocked: bool = False) -> dict:
                 c = _users_cache[org_key] = {"by_email": _load_users(org_key), "at": time.time(), "org": org}
             return c["by_email"].get(email.lower())
 
-    orgs = [org_for(email)] if "@" in email else [VIORY] + ([RUPTLY] if org_enabled(RUPTLY) else [])
-    user = None
-    for org_key in orgs:
+    def _find(org_key: str) -> dict | None:
         user = _lookup(org_key, force=False)
         # The usual flow is "unblock the leaver, back up" — a cached listing would
         # still say blocked (or not hired yet), so check the directory again first.
         if not user or user.get("isEnabled") is False:
             user = _lookup(org_key, force=True)
-        if user:
-            break
-    if not user:
-        raise Yandex360Error(f"{email} is not an employee of the Yandex 360 organisation"
-                             + ("s" if len(orgs) > 1 else ""))
+        return user
+
+    if "@" in email:
+        user = _find(org_for(email))
+        if not user:
+            raise Yandex360Error(f"{email} is not an employee of the Yandex 360 organisation")
+    else:
+        # A bare login is only taken when it is unambiguous and in Viory: the
+        # same login can exist in both orgs, and a Ruptly employee must never be
+        # backed up (and blocked) because someone typed a login without a domain.
+        user = _find(VIORY)
+        other = _find(RUPTLY) if org_enabled(RUPTLY) else None
+        if user and other:
+            raise Yandex360Error(f"'{email}' exists in both Viory and Ruptly — enter the full address "
+                                 f"({user.get('email')} or {other.get('email')})")
+        if other:
+            raise Yandex360Error(f"'{email}' is a Ruptly employee — enter the full address ({other.get('email')})")
+        if not user:
+            raise Yandex360Error(f"{email} is not an employee of the Yandex 360 organisation")
     if user.get("isEnabled") is False and not allow_blocked:
         raise Yandex360Error(f"{email} is blocked in Yandex 360 — unblock it for the backup, block it again after")
     return user

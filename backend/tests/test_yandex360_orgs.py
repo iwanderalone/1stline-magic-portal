@@ -1,5 +1,5 @@
 """Two Yandex 360 organisations: an address goes to the org its domain says,
-a bare login is looked up in Viory first, then Ruptly."""
+a bare login is taken only when it is unambiguous and in Viory."""
 import pytest
 
 from app.services import yandex360 as y
@@ -53,9 +53,17 @@ def test_address_only_asks_its_own_org(orgs):
     assert calls == ["ruptly"]
 
 
-def test_bare_login_falls_back_to_ruptly(orgs):
+def test_bare_login_means_viory_only(orgs):
     assert y.find_user("anna")["_org"] == y.VIORY
-    assert y.find_user("bob")["_org"] == y.RUPTLY
+    with pytest.raises(y.Yandex360Error, match="Ruptly employee.*bob@ruptly.video"):
+        y.find_user("bob")
+
+
+def test_bare_login_in_both_orgs_is_refused(orgs, monkeypatch):
+    monkeypatch.setitem(DIRS["ruptly"], "anna", {"id": 3, "email": "anna@ruptly.video", "isEnabled": True})
+    with pytest.raises(y.Yandex360Error, match="both Viory and Ruptly"):
+        y.find_user("anna")
+    assert y.find_user("anna@viory.video")["id"] == 1
 
 
 def test_ruptly_not_configured(orgs):
@@ -66,3 +74,4 @@ def test_ruptly_not_configured(orgs):
         y.find_user("bob@ruptly.video")
     with pytest.raises(y.Yandex360Error, match="not an employee"):
         y.find_user("bob")          # Ruptly isn't searched when it isn't set up
+    assert y.find_user("anna")["_org"] == y.VIORY
