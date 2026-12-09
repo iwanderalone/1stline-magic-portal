@@ -856,7 +856,7 @@ class MailRuleTestResponse(BaseModel):
 # ─── Tools: Mailbox Backup ───────────────────────────────
 
 class MailboxBackupBatchStart(BaseModel):
-    # Employee logins or addresses; resolved against the Yandex 360 directory.
+    # Employee addresses (full, with the domain); resolved against the Yandex 360 directory.
     logins: list[str] = Field(..., min_length=1, max_length=50)
     mail: bool = True
     disk: bool = False
@@ -867,6 +867,7 @@ class MailboxBackupJobResponse(BaseOrmModel):
     id: int
     email: str
     kind: str = "mail"
+    org: str = "viory"          # Yandex 360 organisation, by the address's domain
     requested_by: str
     status: str
     phase: Optional[str] = None

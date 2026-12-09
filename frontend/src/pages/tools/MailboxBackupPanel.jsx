@@ -1,10 +1,12 @@
 import { useState, useEffect, useCallback, useRef } from 'react';
 import { api } from '../../api';
-import { Button, Badge, Toast, EmptyState, PageHeader } from '../../components/UI';
+import { Button, Badge, Toast, EmptyState, PageHeader, Tabs } from '../../components/UI';
 import { Icon } from '../../components/Icons';
 import { useLang } from '../../components/LangContext';
 
 const RUNNING = ['queued', 'running'];
+// Yandex 360 organisation of a job (the server decides it by the address's domain).
+const ORG_BADGE = { viory: { color: 'blue', label: 'Viory' }, ruptly: { color: 'green', label: 'Ruptly' } };
 
 function human(n) {
   if (n == null) return '—';
@@ -31,17 +33,31 @@ function formatEta(sec) {
   return h > 0 ? `${h}h ${m}m` : `${m}m`;
 }
 
-// ETA from the average rate so far (messages or bytes, whichever the phase
-// tracks) — noisy early on, so we only show it once there's enough data to
-// be meaningful.
-function computeEta(done, total, startedAt, minDone) {
-  if (!startedAt || !total || !done || done < minDone) return null;
-  const elapsedSec = (Date.now() - new Date(startedAt)) / 1000;
-  if (elapsedSec < 8) return null;
+// ETA from the rate over the last couple of minutes of the current phase.
+// The job's own start time won't do: a large Disk spends its first ~20 minutes
+// listing folders with nothing downloaded, so an average since the start reads
+// "260h" for a job that is really pulling 60 MB/s. Samples are kept per job
+// across polls; a phase change (or the counter going back) starts over.
+const ETA_WINDOW_MS = 120_000;
+function useEta(phase, done, total, minDone) {
+  const samples = useRef({ phase: null, list: [] });
+  const now = Date.now();
+  const s = samples.current;
+  if (s.phase !== phase || (s.list.length && done < s.list[s.list.length - 1].done)) {
+    samples.current = { phase, list: [] };
+  }
+  const list = samples.current.list;
+  if (done != null && (!list.length || list[list.length - 1].done !== done || now - list[list.length - 1].t > 5000)) {
+    list.push({ t: now, done });
+  }
+  while (list.length > 2 && now - list[1].t > ETA_WINDOW_MS) list.shift();
+  if (!total || !done || done < minDone || list.length < 2) return null;
+  const first = list[0], last = list[list.length - 1];
+  const elapsedSec = (last.t - first.t) / 1000;
+  if (elapsedSec < 10) return null;
+  const rate = (last.done - first.done) / elapsedSec;
   const remaining = total - done;
-  if (remaining <= 0) return null;
-  const rate = done / elapsedSec;
-  if (rate <= 0) return null;
+  if (rate <= 0 || remaining <= 0) return null;
   return formatEta(remaining / rate);
 }
 
@@ -69,7 +85,8 @@ function ProgressBar({ job, tr }) {
   const done = isMsgPhase ? job.messages_done : job.bytes_done;
   const total = isMsgPhase ? job.messages_total : job.bytes_total;
   const pct = determinate ? Math.min(100, Math.round((done / total) * 100)) : null;
-  const eta = determinate ? computeEta(done, total, job.started_at, isMsgPhase ? 20 : 1) : null;
+  const etaText = useEta(job.phase, determinate ? done : null, total, isMsgPhase ? 20 : 1);
+  const eta = determinate ? etaText : null;
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
       <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 12, color: 'var(--text-secondary)' }}>
@@ -117,7 +134,7 @@ function AccountLine({ job, tr }) {
   );
 }
 
-function JobRow({ job, tr, onCancel, cancelling }) {
+function JobRow({ job, tr, onCancel, cancelling, showOrg }) {
   const [open, setOpen] = useState(false);
   const active = RUNNING.includes(job.status);
   return (
@@ -128,6 +145,7 @@ function JobRow({ job, tr, onCancel, cancelling }) {
           ? <Icon name="check" size={13} color="var(--text-muted)" />
           : <Badge color={STATUS_COLOR[job.status] || 'gray'}>{tr(`toolSt_${job.status}`) || job.status}</Badge>}
         <span style={{ fontWeight: 600, fontSize: 13 }}>{job.email}</span>
+        {showOrg && ORG_BADGE[job.org] && <Badge color={ORG_BADGE[job.org].color}>{ORG_BADGE[job.org].label}</Badge>}
         <span style={{ fontSize: 12, color: 'var(--text-muted)' }}>{tr(job.kind === 'disk' ? 'toolKindDisk' : 'toolKindMail')}</span>
         <span style={{ flex: 1 }} />
         {active && (
@@ -178,12 +196,13 @@ function JobRow({ job, tr, onCancel, cancelling }) {
 }
 
 function parseBatch(text) {
-  // Logins or addresses, one per line (commas and spaces work too). '#' starts a comment.
+  // Full addresses only, one per line (commas and spaces work too). '#' starts a comment.
+  // A bare login is refused: the same login can exist in Viory and Ruptly.
   const logins = [];
   const errors = [];
   text.split('\n').forEach((raw, i) => {
     raw.split('#')[0].split(/[\s,;]+/).filter(Boolean).forEach(tok => {
-      if (/^[^\s@:]+(@[^\s@:]+\.[^\s@:]+)?$/.test(tok)) logins.push(tok);
+      if (/^[^\s@:]+@[^\s@:]+\.[^\s@:]+$/.test(tok)) logins.push(tok);
       else errors.push(i + 1);
     });
   });
@@ -211,23 +230,33 @@ export default function MailboxBackupPanel() {
   const [showFailed, setShowFailed] = useState(() => {
     try { return localStorage.getItem('mbShowFailed') !== '0'; } catch { return true; }
   });
+  const [ruptly, setRuptly] = useState(false);   // second org configured → filter + badges
+  const [org, setOrg] = useState(() => {
+    try { return localStorage.getItem('mbOrg') || 'all'; } catch { return 'all'; }
+  });
+  const pickOrg = (o) => {
+    setOrg(o);
+    setPage(1);
+    try { localStorage.setItem('mbOrg', o); } catch { /* per-browser nicety only */ }
+  };
   const [busy, setBusy] = useState(false);
   const [cancellingId, setCancellingId] = useState(null);
   const [toast, setToast] = useState(null);
   const pollRef = useRef(null);
 
   useEffect(() => {
-    api('/tools/status').then(d => setEnabled(!!d?.mailbox_backup)).catch(() => setEnabled(false));
+    api('/tools/status').then(d => { setEnabled(!!d?.mailbox_backup); setRuptly(!!d?.backup_ruptly); }).catch(() => setEnabled(false));
   }, []);
 
   const loadJobs = useCallback(async () => {
     try {
-      const d = await api(`/tools/mailbox-backup/jobs?page=${page}&page_size=${PAGE_SIZE}&show_failed=${showFailed}`);
+      const orgQ = ruptly && org !== 'all' ? `&org=${org}` : '';
+      const d = await api(`/tools/mailbox-backup/jobs?page=${page}&page_size=${PAGE_SIZE}&show_failed=${showFailed}${orgQ}`);
       setJobs(d.items);
       setTotal(d.total);
       setFailedCount(d.failed ?? 0);
     } catch { /* keep last */ }
-  }, [page, showFailed]);
+  }, [page, showFailed, ruptly, org]);
 
   const toggleFailed = (on) => {
     setShowFailed(on);
@@ -354,7 +383,16 @@ export default function MailboxBackupPanel() {
 
           <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
             <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12 }}>
-              <div className="t-eyebrow">{tr('toolJobs')} ({total})</div>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
+                <div className="t-eyebrow">{tr('toolJobs')} ({total})</div>
+                {ruptly && (
+                  <Tabs
+                    tabs={[{ id: 'all', label: tr('toolOrgAll') }, { id: 'viory', label: 'Viory' }, { id: 'ruptly', label: 'Ruptly' }]}
+                    active={org}
+                    onChange={pickOrg}
+                  />
+                )}
+              </div>
               <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 13, color: 'var(--text-secondary)', cursor: 'pointer' }}>
                 <input type="checkbox" checked={showFailed} onChange={e => toggleFailed(e.target.checked)} />
                 {tr('toolShowFailed')}{failedCount > 0 && ` (${failedCount})`}
@@ -363,7 +401,7 @@ export default function MailboxBackupPanel() {
             {jobs.length === 0
               ? <div style={{ fontSize: 13, color: 'var(--text-muted)' }}>{tr('toolNoJobs')}</div>
               : jobs.map(j => (
-                  <JobRow key={j.id} job={j} tr={tr} onCancel={cancelJob} cancelling={cancellingId === j.id} />
+                  <JobRow key={j.id} job={j} tr={tr} onCancel={cancelJob} cancelling={cancellingId === j.id} showOrg={ruptly} />
                 ))}
             {total > PAGE_SIZE && (
               <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 14, paddingTop: 6 }}>

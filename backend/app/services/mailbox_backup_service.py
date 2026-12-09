@@ -160,7 +160,7 @@ async def _settle_account(job_id: int, email: str, ok: bool) -> None:
     from app.services import yandex360
     if account_decision(plan):
         try:
-            await asyncio.to_thread(yandex360.set_enabled, plan.uid, False)
+            await asyncio.to_thread(yandex360.set_enabled, plan.uid, False, yandex360.org_for(email))
             result = "blocked"
         except Exception as e:  # noqa: BLE001
             logger.exception("[mbbackup] could not block %s", email)
@@ -699,7 +699,8 @@ def _run_pipeline(email_addr: str, prog: JobProgress,
         prog.bytes_done = 0
         prog.touch()
         s3 = _make_s3_client()
-        prefix = eff("S3_PREFIX", s.S3_PREFIX).strip("/")
+        from app.services.yandex360 import s3_subdir
+        prefix = "/".join(p for p in (eff("S3_PREFIX", s.S3_PREFIX).strip("/"), s3_subdir(email_addr)) if p)
         backup_dirname = f"{_sanitize_filename(email_addr)}_{ts}"
         key_prefix = f"{prefix}/{backup_dirname}" if prefix else backup_dirname
         archive_key = f"{key_prefix}/{archive_name}"
@@ -858,8 +859,8 @@ async def fail_stale_jobs() -> None:
     for email, job in restore.items():
         from app.services import yandex360
         try:
-            uid = (await asyncio.to_thread(yandex360.find_user, email, True))["id"]
-            await asyncio.to_thread(yandex360.set_enabled, uid, False)
+            u = await asyncio.to_thread(yandex360.find_user, email, True)
+            await asyncio.to_thread(yandex360.set_enabled, u["id"], False, u["_org"])
             result = "blocked"
         except Exception as e:  # noqa: BLE001
             logger.exception("[mbbackup] could not re-block %s after restart", email)

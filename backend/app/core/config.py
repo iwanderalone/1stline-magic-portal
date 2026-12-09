@@ -148,6 +148,10 @@ class Settings(BaseSettings):
     YANDEX_DIRECTORY_TOKEN: str = ""      # OAuth token: directory:read_users (email → uid) + directory:write_users (block/unblock)
     YANDEX_CLIENT_ID: str = ""            # the service application (cloud_api:disk.read, mail:imap_ro)
     YANDEX_CLIENT_SECRET: str = ""
+    # Second Yandex 360 organisation (same service application, enabled there too)
+    YANDEX_RUPTLY_ORG_ID: str = ""
+    YANDEX_RUPTLY_DIRECTORY_TOKEN: str = ""   # Ruptly admin's token: directory:read_users + directory:write_users
+    YANDEX_RUPTLY_DOMAINS: str = "ruptly.video"
     MAILBOX_BACKUP_IMAP_HOST: str = "imap.yandex.ru"
     MAILBOX_BACKUP_ZSTD_LEVEL: int = 10  # 19 is very slow in-container; 10 is a good tradeoff
 

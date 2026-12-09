@@ -121,8 +121,8 @@ def test_s3_writer_splits_into_parts(monkeypatch):
 @pytest.fixture
 def directory(monkeypatch):
     monkeypatch.setattr(dynamic_settings, "_cache", {"YANDEX_ORG_ID": "1"})
-    monkeypatch.setattr(yandex360, "_users_cache", {"at": 0.0, "org": None, "by_email": {}})
-    monkeypatch.setattr(yandex360, "_load_users", lambda: {
+    monkeypatch.setattr(yandex360, "_users_cache", {})
+    monkeypatch.setattr(yandex360, "_load_users", lambda org_key: {
         "ivan@example.com": {"id": 11, "email": "ivan@example.com", "isEnabled": True},
         "i.petrov@example.com": {"id": 11, "email": "ivan@example.com", "isEnabled": True},
         "gone@example.com": {"id": 12, "email": "gone@example.com", "isEnabled": False},
@@ -140,7 +140,7 @@ def test_find_user_by_alias_and_refuses_blocked(directory):
 def test_unblocked_user_is_seen_without_waiting_for_the_cache(directory, monkeypatch):
     with pytest.raises(yandex360.Yandex360Error, match="blocked"):
         yandex360.find_user("gone@example.com")
-    monkeypatch.setattr(yandex360, "_load_users", lambda: {
+    monkeypatch.setattr(yandex360, "_load_users", lambda org_key: {
         "gone@example.com": {"id": 12, "email": "gone@example.com", "isEnabled": True}})
     assert yandex360.find_user("gone@example.com")["id"] == 12
 
@@ -276,7 +276,7 @@ def test_account_is_settled_only_after_the_last_job(monkeypatch):
     import asyncio
     from app.services import mailbox_backup_service as mbs
     blocked = []
-    monkeypatch.setattr(yandex360, "set_enabled", lambda uid, on: blocked.append((uid, on)))
+    monkeypatch.setattr(yandex360, "set_enabled", lambda uid, on, org_key="viory": blocked.append((uid, on)))
 
     class _Db:
         async def __aenter__(self): return self
