@@ -448,7 +448,9 @@ function RuleModal({ rule, onClose, onSave, mailboxes = [] }) {
   }, []);
 
   async function submit(e) {
-    e.preventDefault(); setErr('');
+    e.preventDefault();
+    if (saving) return;          // Enter pressed again while the first save is in flight
+    setErr('');
     if (!plainText(form.label)) { setErr('Label needs a name, not just an emoji'); return; }
     setSaving(true);
     const telegram_target = buildTelegramTarget(tgChatId, tgThreadId) || null;
