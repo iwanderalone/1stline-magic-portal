@@ -1,13 +1,14 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import Konva from 'konva';
-import { Group, Layer, Line, Rect, Stage, Text } from 'react-konva';
+import { Group, Layer, Line, Path, Rect, Stage, Text } from 'react-konva';
 import { api, apiBlob } from '../../api';
 import { Button, EmptyState, Tabs, Toast } from '../../components/UI';
 import { Icon } from '../../components/Icons';
 import { useLang } from '../../components/LangContext';
 import { useTheme } from '../../components/ThemeContext';
 import DeviceDetailModal from '../../components/DeviceDetailModal';
-import OfficeSeatMap, { deskNo, itemTitle as seatTitle, shortName } from './OfficeSeatMap';
+import OfficeSeatMap, { DeviceGlyph, deskNo, itemTitle as seatTitle, shortName } from './OfficeSeatMap';
+import { GLYPHS, KIT_SLOTS, kitStatus } from './deviceKit';
 
 // Inventory → Map, drawn with Konva (canvas). Geometry comes from the portal
 // (/tools/office-map); what is at each desk comes live from NetBox
@@ -27,6 +28,7 @@ const SNAP = 5;                    // plan units, edit mode
 const itemTitle = (it) => (it.kind === 'rack' && it.label ? it.label.replace(/^rack-0*/i, 'R') : seatTitle(it));
 
 const VIEW_KEY = 'officeMap.view';
+const KIT_KEY = 'officeMap.kit';
 
 function boundsOf(area) {
   const xs = [], ys = [];
@@ -70,6 +72,11 @@ export default function OfficeMapPanel({ user, subPath, navigate }) {
   const canvasApi = useRef(null);                 // {focus(items)} from the canvas
   const [mode, setMode] = useState(() => { try { return localStorage.getItem(VIEW_KEY) || 'seats'; } catch { return 'seats'; } });
   const goMode = (m) => { setMode(m); setEditing(false); try { localStorage.setItem(VIEW_KEY, m); } catch { /* private mode */ } };
+  // "Kits" lens: desks coloured by whether their kit is complete, plus a
+  // summary whose counts highlight those desks — the inventory audit view.
+  const [lens, setLens] = useState(() => { try { return localStorage.getItem(KIT_KEY) === '1'; } catch { return false; } });
+  const toggleLens = () => setLens(on => { try { localStorage.setItem(KIT_KEY, on ? '0' : '1'); } catch { /* private mode */ } return !on; });
+  const [stateFilter, setStateFilter] = useState(null);   // complete | partial | none | unbound
 
   useEffect(() => {
     api('/tools/office-map').then(d => {
@@ -89,6 +96,25 @@ export default function OfficeMapPanel({ user, subPath, navigate }) {
   const area = map?.areas.find(a => a.slug === areaSlug);
   const selected = area?.items.find(i => i.id === selectedId) || null;
 
+  // Kit status per desk (item id → kitStatus), only once NetBox data is in.
+  const kits = useMemo(() => {
+    const out = {};
+    for (const a of map?.areas || []) {
+      for (const i of a.items) {
+        if (i.kind !== 'desk') continue;
+        if (!i.location_id) { out[i.id] = { state: 'unbound', missing: [], counts: {} }; continue; }
+        const o = occ[i.location_id];
+        if (o) out[i.id] = kitStatus(o.devices);
+      }
+    }
+    return out;
+  }, [map, occ]);
+  const summary = useMemo(() => {
+    const c = { complete: 0, partial: 0, none: 0, unbound: 0 };
+    for (const i of area?.items || []) if (kits[i.id]) c[kits[i.id].state] += 1;
+    return c;
+  }, [area, kits]);
+
   const goArea = (slug) => {
     setAreaSlug(slug); setSelectedId(null);
     navigate(`inventory/map/${slug}`);
@@ -103,13 +129,21 @@ export default function OfficeMapPanel({ user, subPath, navigate }) {
       for (const i of a.items) {
         const o = occ[i.location_id];
         if (i.kind === 'desk' && deskNo(i.label) === needle) { hit.add(i.id); continue; }
-        const hay = [i.label, ...(o?.people || []), ...(o?.devices || []).flatMap(d => [d.name, d.asset_tag])]
+        const hay = [i.label, ...(o?.people || []),
+          ...(o?.devices || []).flatMap(d => [d.name, d.asset_tag, d.serial, d.type, d.manufacturer, d.role])]
           .filter(Boolean).join(' ').toLowerCase();
         if (needle.length > 1 && hay.includes(needle)) hit.add(i.id);
       }
     }
     return hit;
   }, [q, map, occ]);
+
+  // What is highlighted: a search, else (in the Kits lens) a summary count.
+  const highlight = useMemo(() => {
+    if (matches) return matches;
+    if (!lens || !stateFilter || !area) return null;
+    return new Set(area.items.filter(i => kits[i.id]?.state === stateFilter).map(i => i.id));
+  }, [matches, lens, stateFilter, area, kits]);
 
   // Matches live on another plan only → switch to it.
   useEffect(() => {
@@ -169,6 +203,11 @@ export default function OfficeMapPanel({ user, subPath, navigate }) {
         )}
         <div style={{ flex: 1 }} />
         {occError && <span style={{ fontSize: 12, color: 'var(--warning)' }} title={occError}>{tr('mapNetboxDown')}</span>}
+        {map.netbox && (
+          <Button size="sm" variant={lens ? 'primary' : 'secondary'} onClick={() => { toggleLens(); setStateFilter(null); }} title={tr('mapKitHint')}>
+            {tr('mapKitLens')}
+          </Button>
+        )}
         <Tabs tabs={[{ id: 'seats', label: tr('mapViewSeats') }, { id: 'plan', label: tr('mapViewPlan') }]} active={mode} onChange={goMode} />
         {canEdit && mode === 'plan' && (
           <Button size="sm" variant={editing ? 'primary' : 'secondary'} icon="edit" onClick={() => setEditing(e => !e)}>
@@ -177,14 +216,20 @@ export default function OfficeMapPanel({ user, subPath, navigate }) {
         )}
       </div>
 
+      {lens && map.netbox && (
+        <KitSummary summary={summary} active={stateFilter} loading={!Object.keys(occ).length && !occError}
+          onPick={(st) => { setQ(''); setStateFilter(f => (f === st ? null : st)); }} />
+      )}
+
       {mode === 'seats' && (
         <div style={{ display: 'flex', gap: 14, alignItems: 'flex-start' }}>
           <div style={{ flex: 1, minWidth: 0 }}>
-            <OfficeSeatMap area={area} occ={occ} matches={matches} selectedId={selectedId} onSelect={setSelectedId} />
+            <OfficeSeatMap area={area} occ={occ} matches={highlight} selectedId={selectedId} onSelect={setSelectedId}
+              kits={kits} lens={lens} />
             <SeatLegend />
           </div>
           {selected && (
-            <DetailPanel docked item={selected} info={occ[selected.location_id]} netboxUrl={map.netbox_url}
+            <DetailPanel docked item={selected} info={occ[selected.location_id]} kit={kits[selected.id]} netboxUrl={map.netbox_url}
               onClose={() => setSelectedId(null)} onDevice={setViewing} />
           )}
         </div>
@@ -213,7 +258,7 @@ export default function OfficeMapPanel({ user, subPath, navigate }) {
       }}>
         <PlanCanvas
           key={area.slug}
-          area={area} occ={occ} matches={matches} selectedId={selectedId} editing={editing}
+          area={area} occ={occ} matches={highlight} selectedId={selectedId} editing={editing} kits={kits} lens={lens}
           onSelect={setSelectedId} onMove={moveItem} apiRef={canvasApi}
         />
         {editing && (
@@ -225,7 +270,7 @@ export default function OfficeMapPanel({ user, subPath, navigate }) {
         )}
         {selected && (
           <DetailPanel
-            item={selected} info={occ[selected.location_id]} netboxUrl={map.netbox_url}
+            item={selected} info={occ[selected.location_id]} kit={kits[selected.id]} netboxUrl={map.netbox_url}
             onClose={() => setSelectedId(null)} onDevice={setViewing}
           />
         )}
@@ -250,7 +295,7 @@ function SeatLegend() {
   );
 }
 
-function PlanCanvas({ area, occ, matches, selectedId, editing, onSelect, onMove, apiRef }) {
+function PlanCanvas({ area, occ, matches, selectedId, editing, kits, lens, onSelect, onMove, apiRef }) {
   const { t: tr } = useLang();
   const { theme: t } = useTheme();
   const hostRef = useRef(null);
@@ -379,7 +424,7 @@ function PlanCanvas({ area, occ, matches, selectedId, editing, onSelect, onMove,
                 fill={t.textMuted} wrap="none" />
             ))}
             {scene.items.map(it => (
-              <Tile key={it.id} it={it} t={t} s={s} info={occ[it.location_id]}
+              <Tile key={it.id} it={it} t={t} s={s} info={occ[it.location_id]} kit={kits[it.id]} lens={lens}
                 selected={it.id === selectedId}
                 hit={!!matches?.has(it.id)} dim={!!matches && !matches.has(it.id)}
                 editing={editing}
@@ -411,7 +456,7 @@ function PlanCanvas({ area, occ, matches, selectedId, editing, onSelect, onMove,
   );
 }
 
-function Tile({ it, t, s, info, selected, hit, dim, editing, onSelect, onHover, onMove }) {
+function Tile({ it, t, s, info, kit, lens, selected, hit, dim, editing, onSelect, onHover, onMove }) {
   const [hovered, setHovered] = useState(false);
   const px = (n) => n / s;
   const people = info?.people || [];
@@ -419,12 +464,14 @@ function Tile({ it, t, s, info, selected, hit, dim, editing, onSelect, onHover, 
   const unbound = !it.location_id;
   const screenW = it.w * s, screenH = it.h * s;
 
+  const partial = lens && kit?.state === 'partial';
   const fill = selected || hit ? t.accentLight
+    : partial ? t.warningLight
     : it.kind === 'rack' ? t.surfaceSunken
     : people.length ? t.surfaceElevated
     : nDevices ? t.surfaceAlt
     : t.surface;
-  const stroke = selected || hit ? t.accent : unbound ? t.warning : hovered ? t.textMuted : t.borderStrong;
+  const stroke = selected || hit ? t.accent : unbound || partial ? t.warning : hovered ? t.textMuted : t.borderStrong;
   const strokeW = px(selected || hit ? 2.5 : hovered ? 1.8 : 1.2);
 
   // Labels in screen pixels; shown only when the tile has room for them.
@@ -433,8 +480,15 @@ function Tile({ it, t, s, info, selected, hit, dim, editing, onSelect, onHover, 
   const showName = people.length > 0 && screenH >= 34 && screenW >= 54;
   const nameFs = 10.5;
   const title = itemTitle(it);
-  const blockH = (showTitle ? titleFs : 0) + (showName ? nameFs + 3 : 0);
+  // Device icons (screen px), once the desk is drawn big enough to hold them.
+  const glyphs = it.kind === 'desk' ? glyphRow(kit?.counts) : [];
+  const GLYPH = 12;
+  const rowW = glyphs.reduce((w, g) => w + GLYPH + (g.n > 1 ? 7 : 0) + 3, -3);
+  const showGlyphs = glyphs.length > 0 && screenW >= rowW + 8
+    && screenH >= (showTitle ? titleFs : 0) + (showName ? nameFs + 3 : 0) + GLYPH + 8;
+  const blockH = (showTitle ? titleFs : 0) + (showName ? nameFs + 3 : 0) + (showGlyphs ? GLYPH + 4 : 0);
   const top = it.h / 2 - px(blockH) / 2;
+  const glyphTop = top + px((showTitle ? titleFs : 0) + (showName ? nameFs + 3 : 0) + 4);
 
   return (
     <Group
@@ -470,7 +524,55 @@ function Tile({ it, t, s, info, selected, hit, dim, editing, onSelect, onHover, 
           width={it.w - px(6)} x={px(3)} align="center" y={top + px(titleFs + 3)}
           fontSize={px(nameFs)} fontFamily={t.fontSans} fill={t.textSecondary} wrap="none" ellipsis />
       )}
+      {showGlyphs && (() => {
+        let x = it.w / 2 - px(rowW) / 2;
+        return glyphs.map(g => {
+          const node = (
+            <Group key={g.slot} listening={false} x={x} y={glyphTop}>
+              <Path data={GLYPHS[g.slot]} stroke={t.textSecondary} strokeWidth={1.75} lineCap="round" lineJoin="round"
+                scaleX={px(GLYPH) / 18} scaleY={px(GLYPH) / 18} />
+              {g.n > 1 && (
+                <Text text={String(g.n)} x={px(GLYPH)} y={px(2)} fontSize={px(9)} fontFamily={t.fontMono} fill={t.textSecondary} />
+              )}
+            </Group>
+          );
+          x += px(GLYPH + (g.n > 1 ? 7 : 0) + 3);
+          return node;
+        });
+      })()}
     </Group>
+  );
+}
+
+// Kit devices on a desk, in a fixed order: [{slot, n}].
+function glyphRow(counts) {
+  return KIT_SLOTS.filter(s => counts?.[s]).map(s => ({ slot: s, n: counts[s] }));
+}
+
+function KitSummary({ summary, active, loading, onPick }) {
+  const { t: tr } = useLang();
+  const chip = (st, color) => {
+    const on = active === st;
+    return (
+      <button key={st} onClick={() => onPick(st)} style={{
+        display: 'inline-flex', alignItems: 'center', gap: 6, padding: '5px 11px', borderRadius: 'var(--radius-pill)',
+        border: `1px solid ${on ? 'var(--accent)' : 'var(--border)'}`, background: on ? 'var(--accent-light)' : 'var(--surface)',
+        color: 'var(--text)', fontSize: 12, fontFamily: 'inherit', cursor: 'pointer',
+      }}>
+        <span style={{ width: 8, height: 8, borderRadius: 2, background: color }} />
+        {tr(`mapKit_${st}`)}
+        <span style={{ fontFamily: 'var(--font-mono)', fontWeight: 600 }}>{loading ? '…' : summary[st]}</span>
+      </button>
+    );
+  };
+  return (
+    <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
+      {chip('partial', 'var(--warning)')}
+      {chip('none', 'var(--surface-sunken)')}
+      {chip('complete', 'var(--text-muted)')}
+      {summary.unbound > 0 && chip('unbound', 'transparent')}
+      <span style={{ fontSize: 12, color: 'var(--text-muted)' }}>{tr('mapKitRule')}</span>
+    </div>
   );
 }
 
@@ -518,7 +620,7 @@ function HoverCard({ item, info, x, y, host }) {
   );
 }
 
-function DetailPanel({ item, info, netboxUrl, onClose, onDevice, docked = false }) {
+function DetailPanel({ item, info, kit, netboxUrl, onClose, onDevice, docked = false }) {
   const { t: tr } = useLang();
   const [face, setFace] = useState('front');
   const [rackImg, setRackImg] = useState(null);
@@ -560,6 +662,25 @@ function DetailPanel({ item, info, netboxUrl, onClose, onDevice, docked = false 
 
       {!item.location_id && (
         <div style={{ fontSize: 12, color: 'var(--warning)' }}>{item.note || tr('mapUnboundHint')}</div>
+      )}
+
+      {item.location_id && item.kind === 'desk' && kit && (
+        <div style={{ fontSize: 13, display: 'flex', flexDirection: 'column', gap: 6 }}>
+          <div style={{ display: 'flex', gap: 10, alignItems: 'center', color: 'var(--text-secondary)' }}>
+            {KIT_SLOTS.filter(sl => kit.counts[sl]).map(sl => (
+              <span key={sl} style={{ display: 'inline-flex', alignItems: 'center', gap: 3 }} title={tr(`mapSlot_${sl}`)}>
+                <DeviceGlyph slot={sl} size={15} />{kit.counts[sl] > 1 && <span style={{ fontFamily: 'var(--font-mono)', fontSize: 12 }}>{kit.counts[sl]}</span>}
+              </span>
+            ))}
+          </div>
+          {kit.state === 'complete' && <div style={{ color: 'var(--text-muted)', fontSize: 12 }}>{tr('mapKitComplete')}</div>}
+          {kit.state === 'none' && <div style={{ color: 'var(--text-muted)', fontSize: 12 }}>{tr('mapKitNone')}</div>}
+          {kit.state === 'partial' && (
+            <div style={{ color: 'var(--warning)', fontSize: 12 }}>
+              {tr('mapKitMissing')}: {kit.missing.map(m => `${tr(`mapSlot_${m.slot}`)}${m.n > 1 ? ` ×${m.n}` : ''}`).join(', ')}
+            </div>
+          )}
+        </div>
       )}
 
       {item.location_id && (
