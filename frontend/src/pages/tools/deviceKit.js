@@ -1,7 +1,7 @@
-// What makes a desk "complete", read from the NetBox roles of the devices in
-// its location. Two kits count as complete:
-//   laptop + docking station + 2 monitors
-//   PC + 2 monitors
+// Which desk equipment a NetBox location holds, read from its devices' roles.
+// A desk counts as empty when none of laptop / PC / dock / monitor is there.
+// (A full-kit rule was tried and dropped: laptops of people working from home
+// sit in "Home office", so their desks would always look incomplete.)
 // Everything else on a desk (furniture, cables, cards…) is ignored here.
 
 // NetBox role name (lower-case) → kit slot.
@@ -26,24 +26,11 @@ export function kitCounts(devices) {
   return c;
 }
 
-const LAPTOP_KIT = { laptop: 1, dock: 1, monitor: 2 };
-const PC_KIT = { pc: 1, monitor: 2 };
-
-const missingFor = (kit, c) => Object.entries(kit)
-  .map(([slot, n]) => ({ slot, n: Math.max(0, n - (c[slot] || 0)) }))
-  .filter(m => m.n > 0);
-
-// {state: 'complete' | 'partial' | 'none', missing: [{slot, n}], counts}
-// 'none' = no kit at all (an empty desk). A partial desk is compared with the
-// kit it is closest to: a PC desk with the PC kit, anything else with the
-// laptop kit.
+// {state: 'occupied' | 'none', counts}
 export function kitStatus(devices) {
   const c = kitCounts(devices);
-  if (!c.monitor && !c.laptop && !c.dock && !c.pc) return { state: 'none', missing: [], counts: c };
-  const pc = missingFor(PC_KIT, c);
-  const lap = missingFor(LAPTOP_KIT, c);
-  if (!pc.length || !lap.length) return { state: 'complete', missing: [], counts: c };
-  return { state: 'partial', missing: c.pc ? pc : lap, counts: c };
+  const any = c.monitor || c.laptop || c.dock || c.pc;
+  return { state: any ? 'occupied' : 'none', counts: c };
 }
 
 // Line icons on an 18×18 grid, stroke 1.75 — the same paths draw in the

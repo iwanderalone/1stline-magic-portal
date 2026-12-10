@@ -210,19 +210,16 @@ function Seat({ it, info, x, y, w, h, kit, lens, selected, hit, dim, onSelect, i
   const roomy = minH >= 40 && minW >= 60;
   const name = people.length ? shortName(people[0]) + (people.length > 1 ? ` +${people.length - 1}` : '') : '';
   const absolute = x !== undefined;
-  const partial = lens && kit?.state === 'partial';
   const glyphs = it.kind === 'desk' ? KIT_SLOTS.filter(s => kit?.counts?.[s]) : [];
   const bg = selected || hit ? 'var(--accent-light)'
-    : partial ? 'var(--warning-light)'
     : it.kind === 'rack' ? 'var(--surface-sunken)'
     : people.length ? 'var(--surface-elevated)'
     : nDev ? 'var(--surface-alt)' : 'var(--surface)';
-  const border = selected || hit ? 'var(--accent)' : unbound || partial ? 'var(--warning)' : 'var(--border-strong)';
+  const border = selected || hit ? 'var(--accent)' : unbound ? 'var(--warning)' : 'var(--border-strong)';
   const tip = [
     it.label || tr('mapUnbound'),
     people.join(', '),
     it.location_id ? tr('mapDevicesN').replace('{n}', info ? nDev : '…') : tr('mapUnboundHint'),
-    partial ? `${tr('mapKitMissing')}: ${kit.missing.map(m => tr(`mapSlot_${m.slot}`) + (m.n > 1 ? ` ×${m.n}` : '')).join(', ')}` : '',
   ].filter(Boolean).join('\n');
 
   return (

@@ -72,11 +72,11 @@ export default function OfficeMapPanel({ user, subPath, navigate }) {
   const canvasApi = useRef(null);                 // {focus(items)} from the canvas
   const [mode, setMode] = useState(() => { try { return localStorage.getItem(VIEW_KEY) || 'seats'; } catch { return 'seats'; } });
   const goMode = (m) => { setMode(m); setEditing(false); try { localStorage.setItem(VIEW_KEY, m); } catch { /* private mode */ } };
-  // "Kits" lens: desks coloured by whether their kit is complete, plus a
-  // summary whose counts highlight those desks — the inventory audit view.
+  // Equipment lens: a summary (with equipment / empty / not linked) whose
+  // counts highlight those desks — the inventory audit view.
   const [lens, setLens] = useState(() => { try { return localStorage.getItem(KIT_KEY) === '1'; } catch { return false; } });
   const toggleLens = () => setLens(on => { try { localStorage.setItem(KIT_KEY, on ? '0' : '1'); } catch { /* private mode */ } return !on; });
-  const [stateFilter, setStateFilter] = useState(null);   // complete | partial | none | unbound
+  const [stateFilter, setStateFilter] = useState(null);   // occupied | none | unbound
 
   useEffect(() => {
     api('/tools/office-map').then(d => {
@@ -102,7 +102,7 @@ export default function OfficeMapPanel({ user, subPath, navigate }) {
     for (const a of map?.areas || []) {
       for (const i of a.items) {
         if (i.kind !== 'desk') continue;
-        if (!i.location_id) { out[i.id] = { state: 'unbound', missing: [], counts: {} }; continue; }
+        if (!i.location_id) { out[i.id] = { state: 'unbound', counts: {} }; continue; }
         const o = occ[i.location_id];
         if (o) out[i.id] = kitStatus(o.devices);
       }
@@ -110,7 +110,7 @@ export default function OfficeMapPanel({ user, subPath, navigate }) {
     return out;
   }, [map, occ]);
   const summary = useMemo(() => {
-    const c = { complete: 0, partial: 0, none: 0, unbound: 0 };
+    const c = { occupied: 0, none: 0, unbound: 0 };
     for (const i of area?.items || []) if (kits[i.id]) c[kits[i.id].state] += 1;
     return c;
   }, [area, kits]);
@@ -464,14 +464,12 @@ function Tile({ it, t, s, info, kit, lens, selected, hit, dim, editing, onSelect
   const unbound = !it.location_id;
   const screenW = it.w * s, screenH = it.h * s;
 
-  const partial = lens && kit?.state === 'partial';
   const fill = selected || hit ? t.accentLight
-    : partial ? t.warningLight
     : it.kind === 'rack' ? t.surfaceSunken
     : people.length ? t.surfaceElevated
     : nDevices ? t.surfaceAlt
     : t.surface;
-  const stroke = selected || hit ? t.accent : unbound || partial ? t.warning : hovered ? t.textMuted : t.borderStrong;
+  const stroke = selected || hit ? t.accent : unbound ? t.warning : hovered ? t.textMuted : t.borderStrong;
   const strokeW = px(selected || hit ? 2.5 : hovered ? 1.8 : 1.2);
 
   // Labels in screen pixels; shown only when the tile has room for them.
@@ -567,11 +565,9 @@ function KitSummary({ summary, active, loading, onPick }) {
   };
   return (
     <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
-      {chip('partial', 'var(--warning)')}
+      {chip('occupied', 'var(--text-muted)')}
       {chip('none', 'var(--surface-sunken)')}
-      {chip('complete', 'var(--text-muted)')}
-      {summary.unbound > 0 && chip('unbound', 'transparent')}
-      <span style={{ fontSize: 12, color: 'var(--text-muted)' }}>{tr('mapKitRule')}</span>
+      {summary.unbound > 0 && chip('unbound', 'var(--warning)')}
     </div>
   );
 }
@@ -673,13 +669,7 @@ function DetailPanel({ item, info, kit, netboxUrl, onClose, onDevice, docked = f
               </span>
             ))}
           </div>
-          {kit.state === 'complete' && <div style={{ color: 'var(--text-muted)', fontSize: 12 }}>{tr('mapKitComplete')}</div>}
           {kit.state === 'none' && <div style={{ color: 'var(--text-muted)', fontSize: 12 }}>{tr('mapKitNone')}</div>}
-          {kit.state === 'partial' && (
-            <div style={{ color: 'var(--warning)', fontSize: 12 }}>
-              {tr('mapKitMissing')}: {kit.missing.map(m => `${tr(`mapSlot_${m.slot}`)}${m.n > 1 ? ` ×${m.n}` : ''}`).join(', ')}
-            </div>
-          )}
         </div>
       )}
 
