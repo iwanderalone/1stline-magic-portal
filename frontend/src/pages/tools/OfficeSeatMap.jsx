@@ -1,5 +1,15 @@
 import { useEffect, useMemo, useRef } from 'react';
 import { useLang } from '../../components/LangContext';
+import { GLYPHS, KIT_SLOTS } from './deviceKit';
+
+export function DeviceGlyph({ slot, size = 12, color = 'currentColor' }) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 18 18" fill="none" stroke={color} strokeWidth="1.75"
+      strokeLinecap="round" strokeLinejoin="round" style={{ flexShrink: 0 }}>
+      <path d={GLYPHS[slot]} />
+    </svg>
+  );
+}
 
 // The "Seats" view of the office map: instead of the floor drawn to scale
 // (mostly empty floor, desks pressed together in blocks), each group of desks
@@ -137,7 +147,7 @@ const rangeTitle = (items, tr) => {
   return `${tr('mapKindDesk')} ${nums[0]}${nums.length > 1 ? `–${nums[nums.length - 1]}` : ''}`;
 };
 
-export default function OfficeSeatMap({ area, occ, matches, selectedId, onSelect }) {
+export default function OfficeSeatMap({ area, occ, matches, selectedId, onSelect, kits = {}, lens = false }) {
   const { t: tr } = useLang();
   const groups = useMemo(() => groupArea(area), [area]);
   const firstHit = useRef(null);
@@ -175,7 +185,7 @@ export default function OfficeSeatMap({ area, occ, matches, selectedId, onSelect
                     const isFirst = !hitMarked && matches?.has(it.id) && (hitMarked = true);
                     const box = seatBox(it, blk);
                     return (
-                      <Seat key={it.id} it={it} info={occ[it.location_id]} {...box}
+                      <Seat key={it.id} it={it} info={occ[it.location_id]} {...box} kit={kits[it.id]} lens={lens}
                         selected={it.id === selectedId} hit={!!matches?.has(it.id)} dim={!!matches && !matches.has(it.id)}
                         onSelect={onSelect} innerRef={isFirst ? firstHit : undefined} />
                     );
@@ -190,7 +200,7 @@ export default function OfficeSeatMap({ area, occ, matches, selectedId, onSelect
   );
 }
 
-function Seat({ it, info, x, y, w, h, selected, hit, dim, onSelect, innerRef }) {
+function Seat({ it, info, x, y, w, h, kit, lens, selected, hit, dim, onSelect, innerRef }) {
   const { t: tr } = useLang();
   const people = info?.people || [];
   const nDev = info?.devices?.length || 0;
@@ -200,6 +210,7 @@ function Seat({ it, info, x, y, w, h, selected, hit, dim, onSelect, innerRef }) 
   const roomy = minH >= 40 && minW >= 60;
   const name = people.length ? shortName(people[0]) + (people.length > 1 ? ` +${people.length - 1}` : '') : '';
   const absolute = x !== undefined;
+  const glyphs = it.kind === 'desk' ? KIT_SLOTS.filter(s => kit?.counts?.[s]) : [];
   const bg = selected || hit ? 'var(--accent-light)'
     : it.kind === 'rack' ? 'var(--surface-sunken)'
     : people.length ? 'var(--surface-elevated)'
@@ -231,6 +242,16 @@ function Seat({ it, info, x, y, w, h, selected, hit, dim, onSelect, innerRef }) 
         color: people.length || nDev || it.kind !== 'desk' ? 'var(--text)' : 'var(--text-muted)', lineHeight: 1.1,
         whiteSpace: 'nowrap',
       }}>{itemTitle(it)}</span>
+      {glyphs.length > 0 && minW >= 44 && minH >= (name && (roomy || vertical) ? 50 : 34) && (
+        <span style={{ display: 'flex', gap: 3, alignItems: 'center', color: 'var(--text-secondary)', lineHeight: 1 }}>
+          {glyphs.map(s => (
+            <span key={s} style={{ display: 'inline-flex', alignItems: 'center' }}>
+              <DeviceGlyph slot={s} size={11} />
+              {kit.counts[s] > 1 && <span style={{ fontSize: 9, fontFamily: 'var(--font-mono)' }}>{kit.counts[s]}</span>}
+            </span>
+          ))}
+        </span>
+      )}
       {name && (roomy || vertical) && (
         <span style={{
           fontSize: 10.5, color: 'var(--text-secondary)', lineHeight: 1.15, maxWidth: '100%', textAlign: 'center',
