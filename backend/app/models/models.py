@@ -869,15 +869,20 @@ class HandoverRecord(Base):
 
     NetBox holds the truth (the contact assignments and both documents); this
     row only remembers which assignments belong to one piece of paper, so the
-    signed scan can replace the generated draft on all of them at once."""
+    signed scan can replace the generated draft on all of them at once.
+
+    Incomplete = `assignment_ids` is empty: the employee or the signer was not
+    known yet. NetBox requires both on an assignment, so nobody holds the
+    devices there until the details are filled in."""
     __tablename__ = "handover_records"
 
     id                  = Column(Integer, primary_key=True, autoincrement=True)
-    employee_contact_id = Column(Integer, nullable=False, index=True)
-    employee_name       = Column(String(200), nullable=False)
+    employee_contact_id = Column(Integer, nullable=True, index=True)
+    employee_name       = Column(String(200), nullable=False)   # '' = not known yet
     handover_date       = Column(Date, nullable=False)
     devices             = Column(Text, nullable=False)       # JSON [{id, label, asset_tag, serial}]
     assignment_ids      = Column(Text, nullable=False)       # JSON list of NetBox contact-assignment ids
+    form                = Column(Text, nullable=True)        # JSON HandoverForm — what was typed, to refill the form
     draft_attachment_id = Column(Integer, nullable=True)
     draft_url           = Column(String(1000), nullable=True)
     signed_attachment_id = Column(Integer, nullable=True)
