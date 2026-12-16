@@ -1039,12 +1039,15 @@ class HandoverRecord(BaseModel):
     """Generate a handover *and* write it into NetBox.
 
     `devices` are NetBox device ids — the document lines are derived from them,
-    so the paper and the inventory cannot disagree.
+    so the paper and the inventory cannot disagree. Anything about the person may
+    be left out and filled in later: until both the employee and the signer are
+    known no NetBox assignment is made. `record_id` completes such a record.
     """
-    employee_contact_id: int
-    signed_by_contact_id: int
+    record_id: Optional[int] = None
+    employee_contact_id: Optional[int] = None
+    signed_by_contact_id: Optional[int] = None
     device_ids: list[int] = Field(..., min_length=1, max_length=50)
-    position: str = Field(..., min_length=1, max_length=200)
+    position: str = Field("", max_length=200)
     date: date
     assignment_period: Optional[str] = Field(None, max_length=200)
     purpose: Optional[str] = Field(None, max_length=500)
@@ -1062,8 +1065,9 @@ class HandoverRecordResult(BaseModel):
 
 
 class HandoverGenerate(BaseModel):
-    employee_name: str = Field(..., min_length=1, max_length=200)
-    position: str = Field(..., min_length=1, max_length=200)
+    # Blank prints as an empty cell, to be filled in by hand.
+    employee_name: str = Field("", max_length=200)
+    position: str = Field("", max_length=200)
     assignment_period: Optional[str] = Field(None, max_length=200)
     purpose: Optional[str] = Field(None, max_length=500)
     date: date
@@ -1383,20 +1387,33 @@ class SeatHolder(BaseModel):
 
 # ─── Tools: Handover records ────────────────────────────────
 
+class HandoverForm(BaseModel):
+    """The typed part of a handover, kept so the form can be refilled."""
+    signed_by_contact_id: Optional[int] = None
+    position: str = ""
+    assignment_period: Optional[str] = None
+    purpose: Optional[str] = None
+    comments: Optional[str] = None
+
+
 class HandoverUndone(BaseModel):
     """What a cancelled handover was — enough to refill the form and record it again."""
-    employee_contact_id: int
+    employee_contact_id: Optional[int] = None
     signed_by_contact_id: Optional[int] = None
     device_ids: list[int]
+    handover_date: Optional[date] = None
+    form: Optional[HandoverForm] = None   # None on records made before it was kept
 
 
 class HandoverRecordOut(BaseOrmModel):
     """A recorded handover; `pending` until the signed scan is uploaded."""
     id: int
-    employee_contact_id: int
+    employee_contact_id: Optional[int] = None
     employee_name: str
     handover_date: date
     devices: list[dict] = []
+    assignment_ids: list[int] = []   # empty = incomplete, not assigned in NetBox yet
+    form: Optional[HandoverForm] = None
     draft_url: Optional[str] = None
     signed_url: Optional[str] = None
     status: str
@@ -1405,7 +1422,12 @@ class HandoverRecordOut(BaseOrmModel):
     signed_at: Optional[datetime] = None
     signed_uploaded_by: Optional[str] = None
 
-    @field_validator("devices", mode="before")
+    @field_validator("form", mode="before")
+    @classmethod
+    def _json_form(cls, v):
+        return _json.loads(v) if isinstance(v, str) else v
+
+    @field_validator("devices", "assignment_ids", mode="before")
     @classmethod
     def _json_list(cls, v):
         if isinstance(v, str):

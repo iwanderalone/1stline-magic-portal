@@ -17,8 +17,10 @@ function emptyLine() {
 
 /** Handovers waiting for the signed copy; upload replaces the draft in NetBox.
  *  Until then a wrong one can be cancelled (assignments + draft removed from
- *  NetBox) or edited — cancelled, then the form refilled to record it again. */
-function PendingSignatures({ reloadKey, onToast, onEdit }) {
+ *  NetBox) or edited — cancelled, then the form refilled to record it again.
+ *  One saved without its employee or signer has no assignment yet: it is
+ *  completed in place, and only then can be signed. */
+function PendingSignatures({ reloadKey, onToast, onEdit, onComplete, onCancelled }) {
   const { lang, t: tr } = useLang();
   const [items, setItems] = useState([]);
   const [busyId, setBusyId] = useState(null);
@@ -45,12 +47,13 @@ function PendingSignatures({ reloadKey, onToast, onEdit }) {
 
   const cancel = async (rec, edit) => {
     const ask = edit ? 'hoEditConfirm' : 'hoCancelConfirm';
-    if (!window.confirm(tr(ask).replace('{name}', rec.employee_name))) return;
+    if (!window.confirm(tr(ask).replace('{name}', rec.employee_name || tr('hoNoEmployee')))) return;
     setBusyId(rec.id);
     try {
       const undone = await api(`/tools/inventory/handovers/${rec.id}`, { method: 'DELETE' });
       onToast({ message: tr(edit ? 'hoEditReady' : 'hoCancelled'), type: 'success' });
       if (edit) onEdit(undone);
+      else onCancelled(rec.id);
       load();
     } catch (err) {
       onToast({ message: err.message, type: 'error' });
@@ -68,17 +71,18 @@ function PendingSignatures({ reloadKey, onToast, onEdit }) {
       <div style={{ padding: '10px 14px', fontSize: 13, fontWeight: 600 }}>
         {tr('hoPendingTitle').replace('{n}', items.length)}
       </div>
-      {items.map(rec => (
+      {items.map(rec => { const incomplete = !rec.assignment_ids?.length; return (
         <div key={rec.id} style={{
           display: 'grid', gridTemplateColumns: 'minmax(0,1fr) auto', gap: 10, alignItems: 'center',
           padding: '9px 14px', borderTop: '1px solid var(--border-light)',
         }}>
           <div style={{ minWidth: 0 }}>
             <div style={{ fontSize: 13, fontWeight: 500 }}>
-              {rec.employee_name}
+              {rec.employee_name || tr('hoNoEmployee')}
               <span style={{ fontSize: 11, color: 'var(--text-muted)', fontWeight: 400 }}>
                 {' '}· {new Date(rec.handover_date).toLocaleDateString(lang === 'ru' ? 'ru-RU' : 'en-GB')}
               </span>
+              {incomplete && <span style={{ fontSize: 11, color: 'var(--warning)', fontWeight: 400 }}> · {tr('hoIncomplete')}</span>}
             </div>
             <div style={{ fontSize: 11, color: 'var(--text-muted)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
               {rec.devices.map(d => [d.asset_tag, d.label].filter(Boolean).join(' ')).join(' · ')}
@@ -88,16 +92,18 @@ function PendingSignatures({ reloadKey, onToast, onEdit }) {
             {rec.draft_url && (
               <a href={rec.draft_url} target="_blank" rel="noreferrer" className="btn btn-ghost btn-sm">{tr('hoDraft')} ↗</a>
             )}
-            <Button variant="ghost" size="sm" disabled={busyId === rec.id} onClick={() => cancel(rec, true)}>{tr('hoEdit')}</Button>
+            {!incomplete && <Button variant="ghost" size="sm" disabled={busyId === rec.id} onClick={() => cancel(rec, true)}>{tr('hoEdit')}</Button>}
             <Button variant="ghost" size="sm" disabled={busyId === rec.id} onClick={() => cancel(rec, false)}>{tr('hoCancel')}</Button>
-            <label className="btn btn-secondary btn-sm" style={{ cursor: busyId === rec.id ? 'wait' : 'pointer' }}>
+            {incomplete ? (
+              <Button variant="secondary" size="sm" disabled={busyId === rec.id} onClick={() => onComplete(rec)}>{tr('hoComplete')}</Button>
+            ) : <label className="btn btn-secondary btn-sm" style={{ cursor: busyId === rec.id ? 'wait' : 'pointer' }}>
               <Icon name="paperclip" size={13} /> {busyId === rec.id ? '…' : tr('hoUploadSigned')}
               <input type="file" accept=".pdf,.png,.jpg,.jpeg" style={{ display: 'none' }} disabled={busyId === rec.id}
                 onChange={e => { upload(rec, e.target.files?.[0]); e.target.value = ''; }} />
-            </label>
+            </label>}
           </div>
         </div>
-      ))}
+      ); })}
     </div>
   );
 }
@@ -122,12 +128,21 @@ export default function HandoverPanel({ subPath }) {
   const [busy, setBusy] = useState(false);
   const [toast, setToast] = useState(null);
   const [pendingKey, setPendingKey] = useState(0);
+  const [completing, setCompleting] = useState(null);   // id of the incomplete handover being filled in
   const formRef = useRef(null);
 
-  // A cancelled handover comes back as ids; refill the form with the same people and devices.
-  const refill = async (undone) => {
+  // A cancelled or incomplete handover comes as ids; refill the form with the same people and devices.
+  const refill = async (undone, recordId = null) => {
     setMode('netbox');
     setResult(null);
+    setCompleting(recordId);
+    if (undone.handover_date) setDate(undone.handover_date);
+    if (undone.form) {
+      setPosition(undone.form.position || '');
+      setPeriod(undone.form.assignment_period || '');
+      setPurpose(undone.form.purpose || '');
+      setComments(undone.form.comments || '');
+    }
     const contact = (id) => (id ? api(`/tools/inventory/contacts/${id}`).catch(() => null) : null);
     const [emp, sig, ...devs] = await Promise.all([
       contact(undone.employee_contact_id), contact(undone.signed_by_contact_id),
@@ -137,6 +152,21 @@ export default function HandoverPanel({ subPath }) {
     setSignedBy(sig);
     setPicked(devs.filter(Boolean));
     formRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  };
+
+  const complete = (rec) => refill({
+    employee_contact_id: rec.employee_contact_id,
+    signed_by_contact_id: rec.form?.signed_by_contact_id,
+    device_ids: rec.devices.map(d => d.id),
+    handover_date: rec.handover_date,
+    form: rec.form,
+  }, rec.id);
+
+  const stopCompleting = () => {
+    setCompleting(null);
+    setEmployee(null); setSignedBy(null); setPicked([]);
+    setPosition(''); setPeriod(''); setPurpose(''); setComments('');
+    setDate(todayLocal());
   };
 
   // 'devices/12,13' (under #inventory/handover/) — arriving from Intake with the new devices picked.
@@ -156,9 +186,11 @@ export default function HandoverPanel({ subPath }) {
   const addLine = () => setDevices(ds => (ds.length >= 50 ? ds : [...ds, emptyLine()]));
   const removeLine = (i) => setDevices(ds => (ds.length <= 1 ? ds : ds.filter((_, idx) => idx !== i)));
 
+  // Only the devices and the date are needed; who and why can be filled in later.
   const canSubmit = mode === 'netbox'
-    ? !!(employee && signedBy && picked.length && position.trim() && date)
-    : employeeName.trim() && position.trim() && date && devices.every(d => d.description.trim());
+    ? !!(picked.length && date)
+    : !!date && devices.every(d => d.description.trim());
+  const willAssign = !!(employee && signedBy);   // NetBox needs both to record who holds it
 
   const recordInNetbox = async (e) => {
     e.preventDefault();
@@ -169,8 +201,9 @@ export default function HandoverPanel({ subPath }) {
       const res = await api('/tools/inventory/handover/record', {
         method: 'POST',
         body: JSON.stringify({
-          employee_contact_id: employee.id,
-          signed_by_contact_id: signedBy.id,
+          record_id: completing,
+          employee_contact_id: employee?.id ?? null,
+          signed_by_contact_id: signedBy?.id ?? null,
           device_ids: picked.map(d => d.id),
           position: position.trim(),
           date,
@@ -180,8 +213,9 @@ export default function HandoverPanel({ subPath }) {
         }),
       });
       setResult(res);
-      setToast({ message: tr('hoRecorded'), type: 'success' });
-      setPicked([]);
+      setToast({ message: tr(willAssign ? 'hoRecorded' : 'hoSavedIncomplete'), type: 'success' });
+      if (completing) stopCompleting();
+      else setPicked([]);
       setPendingKey(k => k + 1);
     } catch (err) {
       setToast({ message: err.message, type: 'error' });
@@ -215,7 +249,7 @@ export default function HandoverPanel({ subPath }) {
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = url;
-      a.download = `handover-${employeeName.trim().replace(/\s+/g, '_')}-${date}.docx`;
+      a.download = `${['handover', employeeName.trim().replace(/\s+/g, '_'), date].filter(Boolean).join('-')}.docx`;
       document.body.appendChild(a);
       a.click();
       a.remove();
@@ -237,7 +271,8 @@ export default function HandoverPanel({ subPath }) {
     <div style={{ display: 'flex', flexDirection: 'column', gap: 20 }}>
       {toast && <Toast {...toast} onClose={() => setToast(null)} />}
 
-      <PendingSignatures reloadKey={pendingKey} onToast={setToast} onEdit={refill} />
+      <PendingSignatures reloadKey={pendingKey} onToast={setToast} onEdit={undone => refill(undone)}
+        onComplete={complete} onCancelled={id => { if (id === completing) stopCompleting(); }} />
 
       <div style={{ display: 'flex', gap: 6 }}>
         {[['netbox', tr('hoModeNetbox')], ['manual', tr('hoModeManual')]].map(([id, label]) => (
@@ -263,7 +298,7 @@ export default function HandoverPanel({ subPath }) {
           flexDirection: 'column', gap: 6, background: 'var(--surface)',
         }}>
           <div style={{ fontSize: 13, fontWeight: 600 }}>
-            {tr('hoRecordedTitle').replace('{n}', result.assignments.length)}
+            {result.assignments.length ? tr('hoRecordedTitle').replace('{n}', result.assignments.length) : tr('hoSavedIncomplete')}
           </div>
           {result.attachment_url && (
             <a href={result.attachment_url} target="_blank" rel="noreferrer"
@@ -271,7 +306,7 @@ export default function HandoverPanel({ subPath }) {
               {tr('hoDownloadDoc')} ↗
             </a>
           )}
-          <div style={{ fontSize: 12, color: 'var(--text-secondary)' }}>{tr('hoSignNext')}</div>
+          <div style={{ fontSize: 12, color: 'var(--text-secondary)' }}>{tr(result.assignments.length ? 'hoSignNext' : 'hoCompleteNext')}</div>
           {result.skipped?.length > 0 && (
             <div style={{ fontSize: 12, color: 'var(--danger)' }}>
               {tr('hoSkipped')}: {result.skipped.join('; ')}
@@ -284,6 +319,12 @@ export default function HandoverPanel({ subPath }) {
         display: 'flex', flexDirection: 'column', gap: 14, padding: 18,
         border: '1px solid var(--border)', borderRadius: 'var(--radius)', background: 'var(--surface-alt)',
       }}>
+        {mode === 'netbox' && completing && (
+          <div style={{ display: 'flex', alignItems: 'center', gap: 10, fontSize: 13, fontWeight: 600 }}>
+            <span style={{ flex: 1 }}>{tr('hoCompleting')}</span>
+            <Button type="button" variant="ghost" size="sm" onClick={stopCompleting}>{tr('hoStopCompleting')}</Button>
+          </div>
+        )}
         {mode === 'netbox' && (
           <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }}>
             <ContactPicker label={tr('hoEmployee')} value={employee} onChange={setEmployee} hint={tr('hoEmployeeHint')} />
@@ -292,9 +333,9 @@ export default function HandoverPanel({ subPath }) {
         )}
         <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }}>
           {mode === 'manual' && (
-            <Input label={tr('handoverEmployee')} value={employeeName} onChange={e => setEmployeeName(e.target.value)} required maxLength={200} />
+            <Input label={tr('handoverEmployee')} value={employeeName} onChange={e => setEmployeeName(e.target.value)} maxLength={200} />
           )}
-          <Input label={tr('handoverPosition')} value={position} onChange={e => setPosition(e.target.value)} required maxLength={200} />
+          <Input label={tr('handoverPosition')} value={position} onChange={e => setPosition(e.target.value)} maxLength={200} />
           <Input label={tr('handoverPeriod')} value={period} onChange={e => setPeriod(e.target.value)} maxLength={200} placeholder={tr('handoverPeriodPlaceholder')} />
           <Input label={tr('handoverDate')} type="date" value={date} onChange={e => setDate(e.target.value)} required />
         </div>
@@ -341,9 +382,12 @@ export default function HandoverPanel({ subPath }) {
 
         <Input label={tr('handoverComments')} value={comments} onChange={e => setComments(e.target.value)} maxLength={1000} />
 
+        {mode === 'netbox' && !willAssign && (
+          <div style={{ fontSize: 12, color: 'var(--text-secondary)' }}>{tr('hoIncompleteHint')}</div>
+        )}
         <div>
           <Button type="submit" variant="primary" disabled={busy || !canSubmit} icon="fileText">
-            {mode === 'netbox' ? tr('hoGenerateRecord') : tr('handoverGenerate')}
+            {mode === 'netbox' ? tr(willAssign ? 'hoGenerateRecord' : 'hoSaveIncomplete') : tr('handoverGenerate')}
           </Button>
         </div>
       </form>

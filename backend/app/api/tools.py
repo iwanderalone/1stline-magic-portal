@@ -36,6 +36,7 @@ from app.schemas.schemas import (
     NetboxContact,
     NetboxContactsPage,
     HandoverRecord as HandoverRecordIn,
+    HandoverForm,
     HandoverRecordOut,
     HandoverUndone,
     HandoverRecordResult,
@@ -401,7 +402,7 @@ async def generate_handover(
     docx_bytes = generate_handover_docx(payload, assignor_name, company_name)
     await log_action(
         db, user, "inventory_handover_generated",
-        f"Handover generated for {payload.employee_name} ({len(payload.devices)} device line(s))",
+        f"Handover generated for {payload.employee_name or 'an unnamed employee'} ({len(payload.devices)} device line(s))",
     )
     await db.commit()
     logger.info("[tools] %s generated a handover doc for %s", user.username, payload.employee_name)
@@ -489,7 +490,9 @@ async def list_suppliers(_: User = Depends(get_current_user)):
         "against each device, and creates the contact-assignment that records possession "
         "(role Handover, with signed_by, status and handover_attachment). Device status is "
         "left alone — NetBox has no 'assigned' status. A device already held by someone is "
-        "skipped rather than double-assigned."
+        "skipped rather than double-assigned. Without an employee or a signer (NetBox requires "
+        "both) the handover is saved as incomplete, with no assignment; send it again with "
+        "`record_id` to complete it."
     ),
 )
 async def record_handover(
@@ -503,8 +506,27 @@ async def record_handover(
     from app.core.dynamic_settings import eff
     from app.schemas.schemas import HandoverDeviceLine, HandoverGenerate
 
+    record = None
+    if payload.record_id is not None:
+        record = await get_or_404(db, HandoverRecord, payload.record_id)
+        if record.status != "pending" or json.loads(record.assignment_ids or "[]"):
+            raise HTTPException(status_code=409, detail="This handover is already filled in")
+    old_draft_id = record.draft_attachment_id if record else None
+
+    # NetBox has no assignment without a holder, so devices on an incomplete
+    # handover are only known to be out from our own records.
+    awaiting: dict[int, HandoverRecord] = {}
+    for other in (await db.execute(
+        select(HandoverRecord).where(HandoverRecord.status == "pending")
+    )).scalars():
+        if other.id != payload.record_id and not json.loads(other.assignment_ids or "[]"):
+            awaiting.update({d["id"]: other for d in json.loads(other.devices or "[]")})
+
+    complete = bool(payload.employee_contact_id and payload.signed_by_contact_id)
     try:
-        employee = await nbs.get_contact(payload.employee_contact_id)
+        employee = await nbs.get_contact(payload.employee_contact_id) if payload.employee_contact_id else {}
+        employee_name = employee.get("name") or (
+            f"contact #{payload.employee_contact_id}" if payload.employee_contact_id else "")
         devices = [await nbs.get_device(d) for d in payload.device_ids]
 
         # Refuse to hand over what someone else already holds; the operator can
@@ -515,6 +537,9 @@ async def record_handover(
             if held_by:
                 holder = (held_by.get("contact") or {}).get("name") or "someone"
                 skipped.append(f"{device.name or device.id} — already held by {holder}")
+            elif device.id in awaiting:
+                skipped.append(f"{device.name or device.id} — already on an unfinished handover "
+                               f"({awaiting[device.id].handover_date.isoformat()})")
             else:
                 assignable.append(device)
 
@@ -536,7 +561,7 @@ async def record_handover(
             for d in assignable
         ]
         doc_payload = HandoverGenerate(
-            employee_name=employee.get("name") or "",
+            employee_name=employee_name,
             position=payload.position,
             assignment_period=payload.assignment_period,
             purpose=payload.purpose,
@@ -548,52 +573,56 @@ async def record_handover(
         company_name = eff("HANDOVER_COMPANY_NAME", get_settings().HANDOVER_COMPANY_NAME)
         docx_bytes = generate_handover_docx(doc_payload, assignor_name, company_name)
 
-        safe_name = "".join(c if c.isalnum() or c in "-_" else "_" for c in (employee.get("name") or ""))[:60] or "handover"
+        safe_name = "".join(c if c.isalnum() or c in "-_" else "_" for c in employee_name)[:60] or "handover"
         filename = f"handover-{safe_name}-{payload.date.isoformat()}.docx"
         attachment = await nbs.upload_attachment(
             filename=filename,
             content=docx_bytes,
-            display_name=f"{employee.get('name')} — handover {payload.date.isoformat()}",
+            display_name=f"{employee_name or 'Unassigned'} — handover {payload.date.isoformat()}",
             content_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
         )
 
         assignments = []
         for device in assignable:
             await nbs.bind_attachment(attachment["id"], device.id)
-            assignments.append(await nbs.create_handover_assignment(
-                device_id=device.id,
-                contact_id=payload.employee_contact_id,
-                signed_by_id=payload.signed_by_contact_id,
-                attachment_id=attachment["id"],
-            ))
+            if complete:
+                assignments.append(await nbs.create_handover_assignment(
+                    device_id=device.id,
+                    contact_id=payload.employee_contact_id,
+                    signed_by_id=payload.signed_by_contact_id,
+                    attachment_id=attachment["id"],
+                ))
     except nbs.NetboxError as exc:
         raise HTTPException(status_code=exc.status_code, detail=str(exc))
 
-    record = HandoverRecord(
-        employee_contact_id=payload.employee_contact_id,
-        employee_name=employee.get("name") or f"contact #{payload.employee_contact_id}",
-        handover_date=payload.date,
-        devices=json.dumps([
-            {"id": d.id, "label": (d.device_type.display if d.device_type else None) or d.name or f"#{d.id}",
-             "asset_tag": d.asset_tag, "serial": d.serial}
-            for d in assignable
-        ]),
-        assignment_ids=json.dumps([a["id"] for a in assignments]),
-        draft_attachment_id=attachment["id"],
-        draft_url=attachment.get("file"),
-        status="pending",
-        created_by=user.username,
-    )
-    db.add(record)
+    if record is None:
+        record = HandoverRecord(status="pending", created_by=user.username)
+        db.add(record)
+    record.employee_contact_id = payload.employee_contact_id
+    record.employee_name = employee_name
+    record.handover_date = payload.date
+    record.devices = json.dumps([
+        {"id": d.id, "label": (d.device_type.display if d.device_type else None) or d.name or f"#{d.id}",
+         "asset_tag": d.asset_tag, "serial": d.serial}
+        for d in assignable
+    ])
+    record.assignment_ids = json.dumps([a["id"] for a in assignments])
+    record.form = HandoverForm(
+        **payload.model_dump(include=set(HandoverForm.model_fields))).model_dump_json()
+    record.draft_attachment_id = attachment["id"]
+    record.draft_url = attachment.get("file")
     await log_action(
         db, user, "inventory_handover_recorded",
-        f"Handover for {employee.get('name')} recorded in NetBox: "
-        f"{len(assignments)} device(s), attachment #{attachment['id']}"
+        (f"Handover for {employee_name} recorded in NetBox: " if complete
+         else f"Incomplete handover saved (employee: {employee_name or 'not known yet'}): ")
+        + f"{len(assignable)} device(s), attachment #{attachment['id']}"
         + (f"; skipped {len(skipped)}" if skipped else ""),
     )
     await db.commit()
     logger.info("[tools] %s recorded a handover for %s (%d device(s))",
-                user.username, employee.get("name"), len(assignments))
+                user.username, employee_name or "an unknown employee", len(assignable))
+    if old_draft_id:
+        await _drop_draft(record.id, old_draft_id)
 
     return HandoverRecordResult(
         record_id=record.id,
@@ -606,6 +635,15 @@ async def record_handover(
 
 
 # ─── Handover records: pending signature → signed ─────────────────────
+
+async def _drop_draft(record_id: int, attachment_id: int) -> None:
+    """The holder is what matters; an orphaned draft is harmless, so don't fail on it."""
+    try:
+        await nbs.delete_attachment(attachment_id)
+    except nbs.NetboxError as exc:
+        logger.warning("[tools] handover #%s: draft attachment #%s not deleted: %s",
+                       record_id, attachment_id, exc)
+
 
 @router.get("/inventory/handovers", response_model=list[HandoverRecordOut])
 async def list_handovers(
@@ -636,6 +674,8 @@ async def upload_signed_handover(
     if not nbs.enabled():
         raise _netbox_unavailable()
     record = await get_or_404(db, HandoverRecord, record_id)
+    if not json.loads(record.assignment_ids or "[]"):
+        raise HTTPException(status_code=409, detail="Fill in the employee and the signer first")
     ext, content = await _read_document(file)
     devices = json.loads(record.devices or "[]")
     name = f"{record.employee_name} — handover {record.handover_date.isoformat()} (signed)"
@@ -694,19 +734,16 @@ async def cancel_handover(
     except nbs.NetboxError as exc:
         raise HTTPException(status_code=exc.status_code, detail=str(exc))
     if record.draft_attachment_id:
-        # The holder is what matters; an orphaned draft is harmless, so don't fail on it.
-        try:
-            await nbs.delete_attachment(record.draft_attachment_id)
-        except nbs.NetboxError as exc:
-            logger.warning("[tools] handover #%s: draft attachment #%s not deleted: %s",
-                           record.id, record.draft_attachment_id, exc)
+        await _drop_draft(record.id, record.draft_attachment_id)
     undone = HandoverUndone(
         employee_contact_id=record.employee_contact_id,
         signed_by_contact_id=signed_by_id,
         device_ids=[d["id"] for d in devices],
+        handover_date=record.handover_date,
+        form=json.loads(record.form) if record.form else None,
     )
     await log_action(db, user, "inventory_handover_cancelled",
-                     f"Handover for {record.employee_name} cancelled (#{record.id}, "
+                     f"Handover for {record.employee_name or 'an unknown employee'} cancelled (#{record.id}, "
                      f"{len(assignment_ids)} assignment(s) removed from NetBox)")
     await db.delete(record)
     await db.commit()
