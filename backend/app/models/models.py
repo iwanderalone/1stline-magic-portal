@@ -894,6 +894,35 @@ class HandoverRecord(Base):
     signed_at           = Column(DateTime(timezone=True), nullable=True)
 
 
+class DisposalRecord(Base):
+    """One Asset Disposal Form (Accounting's PDF) for one NetBox device.
+
+    The number is Department_Year_NNNN, sequential per department, restarting
+    every year. Writing the form sets the device's NetBox status to `failed`
+    (fixed assets are never deleted from NetBox); `prev_status` lets a form
+    cancelled before signing put it back. The PDF is rebuilt from `form` on
+    every download; the signed scan goes to NetBox, bound to the device."""
+    __tablename__ = "disposal_records"
+    __table_args__ = (UniqueConstraint("dept", "year", "seq", name="uq_disposal_number"),)
+
+    id                   = Column(Integer, primary_key=True, autoincrement=True)
+    ref_no               = Column(String(30), nullable=False, unique=True)
+    dept                 = Column(String(4), nullable=False)
+    year                 = Column(Integer, nullable=False)
+    seq                  = Column(Integer, nullable=False)
+    netbox_device_id     = Column(Integer, nullable=False, index=True)
+    device               = Column(Text, nullable=False)       # JSON {id, label, asset_tag, serial}
+    form                 = Column(Text, nullable=False)       # JSON DisposalForm — what the PDF is filled with
+    prev_status          = Column(String(30), nullable=True)
+    status               = Column(String(20), nullable=False, default="pending")  # pending|signed
+    signed_attachment_id = Column(Integer, nullable=True)
+    signed_url           = Column(String(1000), nullable=True)
+    signed_uploaded_by   = Column(String(100), nullable=True)
+    signed_at            = Column(DateTime(timezone=True), nullable=True)
+    created_by           = Column(String(100), nullable=True)
+    created_at           = Column(DateTime(timezone=True), default=utcnow, nullable=False)
+
+
 class OfficeMapArea(Base):
     """One floor plan on the Inventory → Map tab (e.g. the main office, the new wing).
 

@@ -7,19 +7,22 @@ import DeviceList from '../../components/DeviceList';
 import DeviceFormModal from '../../components/DeviceFormModal';
 import DeviceDetailModal from '../../components/DeviceDetailModal';
 import HandoverPanel from './HandoverPanel';
+import DisposalPanel from './DisposalPanel';
 // The map pulls in Konva (canvas engine) — load it only when the tab opens.
 const OfficeMapPanel = lazy(() => import('./OfficeMapPanel'));
+const InvoiceScreen = lazy(() => import('./purchases/InvoiceScreen'));
 
 const PAGE_SIZE = 20;
 
 // Devices, the office map and handovers in one place:
-// #inventory, #inventory/map[/<plan>], #inventory/handover[/devices/1,2].
+// #inventory, #inventory/map[/<plan>], #inventory/handover[/devices/1,2],
+// #inventory/disposal[/devices/1,2], #inventory/invoice (same screen as Finances).
 export default function InventoryPanel({ user, subPath, navigate, pendingHandovers }) {
   const { lang, t: tr } = useLang();
   const [section, ...rest] = (subPath || '').split('/');
-  const tab = section === 'handover' || section === 'map' ? section : 'devices';
-  const goTab = (id) => navigate(id === 'devices' ? 'inventory' : `inventory/${id}`);
   const canEdit = user?.role === 'admin' || user?.role === 'manager';
+  const tab = ['handover', 'map'].includes(section) || (canEdit && ['disposal', 'invoice'].includes(section)) ? section : 'devices';
+  const goTab = (id) => navigate(id === 'devices' ? 'inventory' : `inventory/${id}`);
   const [enabled, setEnabled] = useState(null); // null = loading
   const [q, setQ] = useState('');
   const [site, setSite] = useState('');
@@ -86,20 +89,25 @@ export default function InventoryPanel({ user, subPath, navigate, pendingHandove
   const header = (
     <PageHeader
       title={tr('invTitle')}
-      subtitle={tab === 'handover' ? tr('handoverSubtitle') : tab === 'map' ? tr('mapSubtitle') : tr('invSubtitle')}
-      actions={canEdit && enabled && tab === 'devices' && (
+      subtitle={tab === 'handover' ? tr('handoverSubtitle') : tab === 'map' ? tr('mapSubtitle')
+        : tab === 'disposal' ? tr('dspSubtitle') : tab === 'invoice' ? tr('invInvoiceSubtitle') : tr('invSubtitle')}
+      actions={canEdit && enabled && tab === 'devices' && (<>
+        <Button type="button" variant="secondary" icon="paperclip" onClick={() => goTab('invoice')}>
+          {tr('invByInvoice')}
+        </Button>
         <Button type="button" variant="primary" icon="plus" onClick={() => setEditing('new')}>
           {tr('invNewDevice')}
         </Button>
-      )}
+      </>)}
     >
       <Tabs
         tabs={[
           { id: 'devices', label: tr('invTabDevices') },
           { id: 'map', label: tr('invTabMap') },
           { id: 'handover', label: pendingHandovers ? `${tr('invTabHandover')} (${pendingHandovers})` : tr('invTabHandover') },
+          ...(canEdit ? [{ id: 'disposal', label: tr('invTabDisposal') }] : []),
         ]}
-        active={tab}
+        active={tab === 'invoice' ? 'devices' : tab}
         onChange={goTab}
       />
     </PageHeader>
@@ -111,6 +119,23 @@ export default function InventoryPanel({ user, subPath, navigate, pendingHandove
       <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
         {header}
         <div style={{ maxWidth: 780 }}><HandoverPanel subPath={rest.join('/')} /></div>
+      </div>
+    );
+  }
+
+  if (tab === 'disposal' || tab === 'invoice') {
+    return (
+      <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
+        {header}
+        {enabled === false ? (
+          <EmptyState icon={<Icon name="box" size={40} />} title={tr('invNotConfigured')} subtitle={tr('invNotConfiguredDesc')} />
+        ) : tab === 'disposal' ? (
+          <div style={{ maxWidth: 780 }}><DisposalPanel subPath={rest.join('/')} user={user} /></div>
+        ) : (
+          <Suspense fallback={null}>
+            <InvoiceScreen navigate={navigate} onCancel={() => goTab('devices')} backLabel={tr('invBackToDevices')} />
+          </Suspense>
+        )}
       </div>
     );
   }
@@ -148,6 +173,7 @@ export default function InventoryPanel({ user, subPath, navigate, pendingHandove
           canEdit={canEdit}
           onClose={() => setViewing(null)}
           onEdit={(d) => { setViewing(null); setEditing(d); }}
+          onDispose={(d) => { setViewing(null); navigate(`inventory/disposal/devices/${d.id}`); }}
         />
       )}
       {editing && (
