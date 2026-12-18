@@ -8,7 +8,7 @@ import DeviceFormModal from '../../components/DeviceFormModal';
 import DeviceDetailModal from '../../components/DeviceDetailModal';
 import HandoverPanel from './HandoverPanel';
 import DisposalPanel from './DisposalPanel';
-// The map pulls in Konva (canvas engine) — load it only when the tab opens.
+// The map loads only when its tab opens.
 const OfficeMapPanel = lazy(() => import('./OfficeMapPanel'));
 const InvoiceScreen = lazy(() => import('./purchases/InvoiceScreen'));
 
