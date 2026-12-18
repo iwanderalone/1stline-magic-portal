@@ -963,6 +963,33 @@ class OfficeMapItem(Base):
     w                  = Column(Float, nullable=False)
     h                  = Column(Float, nullable=False)
     note               = Column(String(300), nullable=True)
+    # Place in its group's grid on the map, once someone has moved it there;
+    # NULL = worked out from x/y (the board's rows and columns).
+    grid_row           = Column(Integer, nullable=True)
+    grid_col           = Column(Integer, nullable=True)
     updated_at         = Column(DateTime(timezone=True), default=utcnow, onupdate=utcnow, nullable=False)
 
     area = relationship("OfficeMapArea", back_populates="items")
+
+
+class OfficeMapChange(Base):
+    """A change made on the map: proposed first, applied only once an admin or
+    manager approves it — then it is the change log. Kinds:
+      layout       — desks placed in a group's grid (portal only);
+      device_move  — a device's NetBox location;
+      bind         — a map item tied to an existing NetBox location (portal only);
+      create_location — a new NetBox location, then the item tied to it.
+    `payload` holds both sides ({before, after, ...}) so a change can be undone."""
+    __tablename__ = "office_map_changes"
+
+    id          = Column(Integer, primary_key=True, autoincrement=True)
+    kind        = Column(String(30), nullable=False)
+    area_id     = Column(Integer, ForeignKey("office_map_areas.id", ondelete="SET NULL"), nullable=True)
+    payload     = Column(Text, nullable=False)
+    status      = Column(String(20), nullable=False, default="pending", index=True)   # pending|applied|rejected|failed
+    error       = Column(String(500), nullable=True)
+    revert_of   = Column(Integer, nullable=True)
+    proposed_by = Column(String(100), nullable=False)
+    proposed_at = Column(DateTime(timezone=True), default=utcnow, nullable=False)
+    decided_by  = Column(String(100), nullable=True)
+    decided_at  = Column(DateTime(timezone=True), nullable=True)

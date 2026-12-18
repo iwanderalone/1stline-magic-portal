@@ -36,6 +36,7 @@ def _item_out(i: OfficeMapItem) -> dict:
         "id": i.id, "kind": i.kind, "label": i.label, "zone": i.zone,
         "location_id": i.netbox_location_id, "rack_id": i.netbox_rack_id,
         "x": i.x, "y": i.y, "w": i.w, "h": i.h, "note": i.note,
+        "grid_row": i.grid_row, "grid_col": i.grid_col,
     }
 
 

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useLang } from '../../components/LangContext';
 import { GLYPHS, KIT_SLOTS } from './deviceKit';
 import { LAYOUTS } from './officeLayouts';
@@ -50,6 +50,10 @@ function clusterIndex(values, tol) {
 // keeps the board's rows and columns. Should two land on one cell, each row
 // is simply packed left to right instead.
 export function tidyGrid(items) {
+  // Placed by hand on the map (every desk of a moved group gets a place).
+  if (items.length && items.every(i => i.grid_row != null && i.grid_col != null)) {
+    return items.map(it => ({ it, row: it.grid_row, col: it.grid_col }));
+  }
   const cx = (i) => i.x + i.w / 2, cy = (i) => i.y + i.h / 2;
   const rows = clusterIndex(items.map(cy), ROW_TOL);
   const cols = clusterIndex(items.map(cx), COL_TOL);
@@ -72,10 +76,12 @@ export function buildFloor(area) {
   const spec = LAYOUTS[area.slug] || { cols: 1, cells: [] };
   const byLabel = new Map(area.items.filter(i => i.label).map(i => [i.label.toLowerCase(), i]));
   const claimed = new Set();
+  const ownItems = (s) => s.items.map(l => byLabel.get(l.toLowerCase()))
+    .filter(it => it && (!s.zone || it.zone === s.zone));
   // Sections listing their items claim them first, so a zone section skips them.
   for (const c of spec.cells) {
     for (const s of c.sections) {
-      if (typeof s === 'object') for (const l of s.items) { const it = byLabel.get(l.toLowerCase()); if (it) claimed.add(it.id); }
+      if (typeof s === 'object') for (const it of ownItems(s)) claimed.add(it.id);
     }
   }
   const take = (pred) => {
@@ -83,18 +89,18 @@ export function buildFloor(area) {
     out.forEach(i => claimed.add(i.id));
     return out;
   };
-  const section = (key, title, items) => {
+  // zone = what a desk dropped here takes; null = not a drop target.
+  const section = (key, title, items, zone) => {
     const room = items.find(i => i.kind === 'room') || null;
     const tiles = tidyGrid(items.filter(i => i.kind !== 'room'));
-    return { key, title, room, tiles };
+    return { key, title, room, tiles, zone };
   };
 
   const cells = spec.cells.map(c => ({
     ...c,
     sections: c.sections.map((s, n) => (typeof s === 'object'
-      ? section(`${c.row}.${c.col}.${n}`, s.title || null,
-        s.items.map(l => byLabel.get(l.toLowerCase())).filter(Boolean))
-      : section(s, s, take(i => i.zone === s))))
+      ? section(`${c.row}.${c.col}.${n}`, s.title || null, ownItems(s), null)
+      : section(s, s, take(i => i.zone === s), s)))
       .filter(s => s.tiles.length || s.room),
   }));
 
@@ -109,13 +115,40 @@ export function buildFloor(area) {
     const lastRow = Math.max(0, ...cells.map(c => c.row)) + 1;
     cells.push({
       row: lastRow, col: 1, span: spec.cols,
-      sections: [...zones].map(([z, items]) => section(`rest:${z}`, z || null, items)),
+      sections: [...zones].map(([z, items]) => section(`rest:${z}`, z || null, items, z || null)),
     });
   }
   return { cols: spec.cols, cells };
 }
 
-export default function OfficeFloor({ area, occ, kits, matches, selectedId, onSelect }) {
+// Where a dragged desk lands → the placements to propose: every desk of the
+// target group (and of the group it left) gets an explicit place, rows and
+// columns left empty are closed up.
+export function dropPlacements(floor, itemId, target, row, col) {
+  const all = floor.cells.flatMap(c => c.sections);
+  const source = all.find(s => s.tiles.some(p => p.it.id === itemId));
+  const compact = (tiles) => {
+    const rows = [...new Set(tiles.map(p => p.row))].sort((a, b) => a - b);
+    const cols = [...new Set(tiles.map(p => p.col))].sort((a, b) => a - b);
+    return tiles.map(p => ({ ...p, row: rows.indexOf(p.row), col: cols.indexOf(p.col) }));
+  };
+  const out = [];
+  const into = compact([
+    ...target.tiles.filter(p => p.it.id !== itemId),
+    { it: { id: itemId }, row, col },
+  ]);
+  for (const p of into) out.push({ item_id: p.it.id, zone: target.zone, row: p.row, col: p.col });
+  if (source && source !== target) {
+    for (const p of compact(source.tiles.filter(q => q.it.id !== itemId))) {
+      out.push({ item_id: p.it.id, row: p.row, col: p.col });
+    }
+  }
+  return out;
+}
+
+// ed (edit mode, admins/managers): {drag, setDrag, onDropTile(section, row, col),
+// onDropDevice(item), pending: Set of item ids a pending change touches}.
+export default function OfficeFloor({ area, occ, kits, matches, selectedId, onSelect, ed = null }) {
   const { t: tr } = useLang();
   const floor = useMemo(() => buildFloor(area), [area]);
   const firstHit = useRef(null);
@@ -129,12 +162,13 @@ export default function OfficeFloor({ area, occ, kits, matches, selectedId, onSe
     hitMarked = true;
     return firstHit;
   };
+  const edFloor = ed && { ...ed, floor };
 
   const cell = (c, style) => (
     <div key={`${c.row}.${c.col}`} style={{ display: 'flex', flexWrap: 'wrap', gap: 14, alignItems: 'flex-start', ...style }}>
       {c.sections.map(s => (
         <Section key={s.key} s={s} occ={occ} kits={kits} matches={matches} selectedId={selectedId}
-          onSelect={onSelect} markFirst={markFirst} tr={tr} />
+          onSelect={onSelect} markFirst={markFirst} tr={tr} ed={edFloor} />
       ))}
     </div>
   );
@@ -163,20 +197,33 @@ export default function OfficeFloor({ area, occ, kits, matches, selectedId, onSe
   );
 }
 
-function Section({ s, occ, kits, matches, selectedId, onSelect, markFirst, tr }) {
+// Drag payloads: a desk being moved on the plan, or a device to another desk.
+const isDrag = (ed, type) => ed?.drag?.type === type;
+
+function Section({ s, occ, kits, matches, selectedId, onSelect, markFirst, tr, ed }) {
   const { room } = s;
   const title = s.title === 'Not linked yet' ? tr('mapNotLinkedGroup') : s.title;
-  const nCols = Math.max(1, ...s.tiles.map(p => p.col + 1));
-  const nRows = Math.max(1, ...s.tiles.map(p => p.row + 1));
-  const grid = s.tiles.length > 0 && (
+  // While a desk is dragged, a droppable group shows its free cells plus one
+  // more row and column to grow into.
+  const slots = isDrag(ed, 'item') && s.zone;
+  const nCols = Math.max(1, ...s.tiles.map(p => p.col + 1)) + (slots ? 1 : 0);
+  const nRows = Math.max(1, ...s.tiles.map(p => p.row + 1)) + (slots ? 1 : 0);
+  const taken = new Set(s.tiles.filter(p => p.it.id !== ed?.drag?.id).map(p => `${p.row}:${p.col}`));
+  const free = [];
+  if (slots) for (let r = 0; r < nRows; r++) for (let c = 0; c < nCols; c++) if (!taken.has(`${r}:${c}`)) free.push([r, c]);
+
+  const grid = (s.tiles.length > 0 || slots) && (
     <div style={{
       display: 'grid', gridTemplateColumns: `repeat(${nCols}, ${TILE_W}px)`,
       gridTemplateRows: `repeat(${nRows}, ${TILE_H}px)`, gap: GAP,
     }}>
+      {free.map(([r, c]) => (
+        <Slot key={`f${r}.${c}`} row={r} col={c} onDrop={() => ed.onDropTile(ed.floor, s, r, c)} />
+      ))}
       {s.tiles.map(({ it, row, col }) => (
         <Tile key={it.id} it={it} info={occ[it.location_id]} kit={kits[it.id]} row={row} col={col}
           selected={it.id === selectedId} hit={!!matches?.has(it.id)} dim={!!matches && !matches.has(it.id)}
-          onSelect={onSelect} innerRef={markFirst(it.id)} />
+          onSelect={onSelect} innerRef={markFirst(it.id)} ed={ed} />
       ))}
     </div>
   );
@@ -191,6 +238,8 @@ function Section({ s, occ, kits, matches, selectedId, onSelect, markFirst, tr })
   const roomInfo = room && occ[room.location_id];
   const roomGlyphs = room ? KIT_SLOTS.filter(sl => kits[room.id]?.counts?.[sl]) : [];
   const roomName = room ? itemTitle(room) : '';
+  const roomDrop = room && isDrag(ed, 'device') && room.location_id;
+  const roomPending = room && ed?.pending?.has(room.id);
   const header = (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 1, minWidth: 0 }}>
       <span style={{ fontSize: 13, fontWeight: 600, lineHeight: 1.25, overflowWrap: 'anywhere' }}>{title || roomName}</span>
@@ -213,7 +262,7 @@ function Section({ s, occ, kits, matches, selectedId, onSelect, markFirst, tr })
   return (
     <section style={{
       // A room has walls; an open-space group is just a patch of floor.
-      border: room ? `2px solid ${roomOn ? 'var(--accent)' : 'var(--border-strong)'}` : '1px solid var(--border-light)',
+      border: room ? `2px ${roomPending ? 'dashed' : 'solid'} ${roomOn || roomPending ? 'var(--accent)' : 'var(--border-strong)'}` : '1px solid var(--border-light)',
       background: room ? 'var(--surface)' : 'var(--surface-alt)',
       borderRadius: room ? 6 : 'var(--radius)',
       boxShadow: roomOn ? '0 0 0 3px var(--accent-glow)' : 'none',
@@ -222,38 +271,78 @@ function Section({ s, occ, kits, matches, selectedId, onSelect, markFirst, tr })
       opacity: dimAll ? 0.35 : 1, transition: 'opacity var(--dur-fast) ease',
     }}>
       {room ? (
-        <button ref={markFirst(room.id)} onClick={() => onSelect(room.id)} style={{
-          border: 'none', background: 'none', padding: 0, margin: 0, textAlign: 'left', cursor: 'pointer',
-          color: 'var(--text)', fontFamily: 'inherit', minWidth: '100%',
-        }}>{header}</button>
+        <DropButton innerRef={markFirst(room.id)} onClick={() => onSelect(room.id)} accept={roomDrop}
+          onDrop={() => ed.onDropDevice(room)} style={{
+            border: 'none', background: 'none', padding: 0, margin: 0, textAlign: 'left', cursor: 'pointer',
+            color: 'var(--text)', fontFamily: 'inherit', minWidth: '100%', borderRadius: 4,
+          }}>{header}</DropButton>
       ) : <div style={{ minWidth: '100%' }}>{header}</div>}
       {grid}
     </section>
   );
 }
 
-function Tile({ it, info, kit, row, col, selected, hit, dim, onSelect, innerRef }) {
+// An empty cell a dragged desk can land in.
+function Slot({ row, col, onDrop }) {
+  const [over, setOver] = useState(false);
+  return (
+    <div
+      onDragOver={(e) => { e.preventDefault(); e.dataTransfer.dropEffect = 'move'; setOver(true); }}
+      onDragLeave={() => setOver(false)}
+      onDrop={(e) => { e.preventDefault(); setOver(false); onDrop(); }}
+      style={{
+        gridRow: row + 1, gridColumn: col + 1, borderRadius: 7,
+        border: `1.5px dashed ${over ? 'var(--accent)' : 'var(--border)'}`,
+        background: over ? 'var(--accent-light)' : 'transparent',
+      }}
+    />
+  );
+}
+
+// A button that also takes a dropped device while `accept` is on.
+function DropButton({ accept, onDrop, innerRef, style, children, ...props }) {
+  const [over, setOver] = useState(false);
+  return (
+    <button ref={innerRef} {...props}
+      onDragOver={accept ? (e) => { e.preventDefault(); e.dataTransfer.dropEffect = 'move'; setOver(true); } : undefined}
+      onDragLeave={accept ? () => setOver(false) : undefined}
+      onDrop={accept ? (e) => { e.preventDefault(); setOver(false); onDrop(); } : undefined}
+      style={{ ...style, ...(over ? { outline: '2px solid var(--accent)', outlineOffset: 2, background: 'var(--accent-light)' } : {}) }}>
+      {children}
+    </button>
+  );
+}
+
+function Tile({ it, info, kit, row, col, selected, hit, dim, onSelect, innerRef, ed }) {
   const people = info?.people || [];
   const nDev = info?.devices?.length || 0;
   const unbound = !it.location_id;
   const name = people.length ? shortName(people[0]) + (people.length > 1 ? ` +${people.length - 1}` : '') : '';
   const glyphs = KIT_SLOTS.filter(sl => kit?.counts?.[sl]);
   const busy = people.length || nDev;
+  const pending = ed?.pending?.has(it.id);
+  const dragged = isDrag(ed, 'item') && ed.drag.id === it.id;
   const bg = selected || hit ? 'var(--accent-light)'
     : it.kind === 'rack' ? 'var(--surface-sunken)'
     : people.length ? 'var(--surface-elevated)'
     : nDev ? 'var(--surface-alt)' : 'var(--surface)';
-  const border = selected || hit ? 'var(--accent)' : unbound ? 'var(--warning)' : 'var(--border-strong)';
+  const border = selected || hit || pending ? 'var(--accent)' : unbound ? 'var(--warning)' : 'var(--border-strong)';
 
   return (
-    <button ref={innerRef} onClick={() => onSelect(it.id)} style={{
-      gridRow: row + 1, gridColumn: col + 1, boxSizing: 'border-box', padding: '3px 4px',
-      borderRadius: 7, border: `${selected || hit ? 2 : 1}px ${unbound ? 'dashed' : 'solid'} ${border}`,
-      background: bg, color: 'var(--text)', cursor: 'pointer', fontFamily: 'inherit', opacity: dim ? 0.35 : 1,
-      display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', gap: 2,
-      overflow: 'hidden', boxShadow: selected ? '0 0 0 3px var(--accent-glow)' : 'none',
-      transition: 'box-shadow var(--dur-fast) ease, background var(--dur-fast) ease',
-    }}>
+    <DropButton innerRef={innerRef} onClick={() => onSelect(it.id)}
+      accept={isDrag(ed, 'device') && !!it.location_id} onDrop={() => ed.onDropDevice(it)}
+      draggable={!!ed}
+      onDragStart={ed ? (e) => { e.dataTransfer.effectAllowed = 'move'; e.dataTransfer.setData('text/plain', `item:${it.id}`); ed.setDrag({ type: 'item', id: it.id }); } : undefined}
+      onDragEnd={ed ? () => ed.setDrag(null) : undefined}
+      style={{
+        gridRow: row + 1, gridColumn: col + 1, boxSizing: 'border-box', padding: '3px 4px',
+        borderRadius: 7, border: `${selected || hit ? 2 : 1}px ${unbound || pending ? 'dashed' : 'solid'} ${border}`,
+        background: bg, color: 'var(--text)', cursor: ed ? 'grab' : 'pointer', fontFamily: 'inherit',
+        opacity: dragged ? 0.4 : dim ? 0.35 : 1,
+        display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', gap: 2,
+        overflow: 'hidden', boxShadow: selected ? '0 0 0 3px var(--accent-glow)' : 'none',
+        transition: 'box-shadow var(--dur-fast) ease, background var(--dur-fast) ease',
+      }}>
       <span style={{
         fontFamily: 'var(--font-mono)', fontSize: 13, lineHeight: 1.1, whiteSpace: 'nowrap',
         fontWeight: busy || it.kind === 'rack' ? 600 : 400,
@@ -275,6 +364,6 @@ function Tile({ it, info, kit, row, col, selected, hit, dim, onSelect, innerRef 
           ))}
         </span>
       )}
-    </button>
+    </DropButton>
   );
 }
