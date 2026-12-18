@@ -72,12 +72,15 @@ export default function OfficeMapPanel({ user, subPath, navigate }) {
   const area = useMemo(() => {
     if (!baseArea || !editing) return baseArea;
     const over = new Map();
+    const titles = { ...(baseArea.zone_titles || {}) };
     for (const c of changes) {
-      if (c.kind === 'layout' && c.area_id === baseArea.id) for (const m of c.payload.moves) over.set(m.item_id, m.after);
+      if (c.area_id !== baseArea.id) continue;
+      if (c.kind === 'layout') for (const m of c.payload.moves) over.set(m.item_id, m.after);
+      if (c.kind === 'rename_zone') titles[c.payload.zone] = c.payload.after;
     }
-    if (!over.size) return baseArea;
     return {
       ...baseArea,
+      zone_titles: titles,
       items: baseArea.items.map(i => (over.has(i.id)
         ? { ...i, zone: over.get(i.id).zone, grid_row: over.get(i.id).row, grid_col: over.get(i.id).col } : i)),
     };
@@ -92,7 +95,7 @@ export default function OfficeMapPanel({ user, subPath, navigate }) {
     for (const c of changes) {
       const p = c.payload;
       if (c.kind === 'layout' && p.moved) out.add(p.moved);
-      if (c.kind === 'bind' || c.kind === 'create_location') out.add(p.item_id);
+      if (['bind', 'create_location', 'rename_location'].includes(c.kind)) out.add(p.item_id);
       if (c.kind === 'device_move') {
         for (const l of [p.before.location_id, p.after.location_id]) if (byLoc.has(l)) out.add(byLoc.get(l));
       }
@@ -110,6 +113,7 @@ export default function OfficeMapPanel({ user, subPath, navigate }) {
       if (here && here.row === row && here.col === col) return;
       propose({ kind: 'layout', moved: id, placements: dropPlacements(floor, id, section, row, col) });
     },
+    onRenameZone: (zone, title) => propose({ kind: 'rename_zone', area_id: baseArea.id, zone, title }),
     onDropDevice: (target) => {
       const id = drag?.id;
       setDrag(null);
@@ -285,7 +289,8 @@ function DetailPanel({ item, info, kit, netboxUrl, onClose, onDevice, edit }) {
   return (
     <div style={{
       // A drawer over the right edge: the floor keeps its full width.
-      position: 'fixed', top: 16, right: 16, bottom: 16, zIndex: 40,
+      // Below the sticky top bar (48px), above the assistant's button.
+      position: 'fixed', top: 60, right: 16, bottom: 90, zIndex: 40,
       width: item.rack_id ? 380 : 330, maxWidth: 'calc(100vw - 32px)',
       background: 'var(--surface)', border: '1px solid var(--border)', borderRadius: 'var(--radius)',
       boxShadow: 'var(--shadow-lg)', padding: 16, display: 'flex', flexDirection: 'column', gap: 14,
@@ -306,6 +311,7 @@ function DetailPanel({ item, info, kit, netboxUrl, onClose, onDevice, edit }) {
       )}
 
       {edit && <BindBox item={item} edit={edit} />}
+      {edit && item.location_id && <RenameBox item={item} edit={edit} />}
 
       {item.location_id && item.kind === 'desk' && kit && (
         <div style={{ fontSize: 13, display: 'flex', flexDirection: 'column', gap: 6 }}>
@@ -336,7 +342,19 @@ function DetailPanel({ item, info, kit, netboxUrl, onClose, onDevice, edit }) {
             <Tabs tabs={[{ id: 'front', label: tr('mapRackFront') }, { id: 'rear', label: tr('mapRackRear') }]} active={face} onChange={setFace} />
           </div>
           {rackErr && <div style={{ fontSize: 12, color: 'var(--warning)' }}>{rackErr}</div>}
-          {rackImg && <img src={rackImg} alt="" style={{ width: '100%', background: '#fff', borderRadius: 'var(--radius-sm)' }} />}
+          {rackImg && (
+            <img src={rackImg} alt="" style={{
+              display: 'block', margin: '0 auto', maxWidth: '100%', maxHeight: 420, background: '#fff', borderRadius: 'var(--radius-sm)',
+            }} />
+          )}
+          {info && (() => {
+            const loose = devices.filter(d => d.position == null);
+            return loose.length > 0 && (
+              <div style={{ fontSize: 11, color: 'var(--text-muted)', marginTop: 6 }}>
+                {tr('mapRackLoose').replace('{n}', loose.length)}
+              </div>
+            );
+          })()}
         </div>
       )}
 
@@ -366,7 +384,7 @@ function DetailPanel({ item, info, kit, netboxUrl, onClose, onDevice, edit }) {
                   {[d.manufacturer, d.type].filter(Boolean).join(' ')}
                 </span>
                 <span style={{ fontSize: 11, color: 'var(--text-muted)', fontFamily: 'var(--font-mono)' }}>
-                  {[d.name, d.asset_tag].filter(Boolean).join(' · ')}
+                  {d.position != null && `U${d.position} · `}{[d.name, d.asset_tag].filter(Boolean).join(' · ')}
                   {d.holders?.length ? ` · ${d.holders.join(', ')}` : ''}
                 </span>
               </button>
@@ -452,6 +470,33 @@ function BindBox({ item, edit }) {
   );
 }
 
+// Rename the NetBox location itself — a proposal, like every map edit.
+function RenameBox({ item, edit }) {
+  const { t: tr } = useLang();
+  const [name, setName] = useState(item.label || '');
+  useEffect(() => { setName(item.label || ''); }, [item.label]);
+  const pending = edit.changes.find(c => c.kind === 'rename_location' && c.payload.item_id === item.id);
+  if (pending) {
+    return <div style={{ fontSize: 12, color: 'var(--accent)' }}>{pending.payload.before} → {pending.payload.after} · {tr('mapAwaiting')}</div>;
+  }
+  return (
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+      <div className="t-eyebrow">{tr('mapRenameLoc')}</div>
+      <div style={{ display: 'flex', gap: 6 }}>
+        <input value={name} onChange={e => setName(e.target.value)}
+          style={{
+            flex: 1, minWidth: 0, fontSize: 12, padding: '4px 8px', borderRadius: 'var(--radius-sm)',
+            border: '1px solid var(--border)', background: 'var(--surface-alt)', color: 'var(--text)', fontFamily: 'var(--font-mono)',
+          }} />
+        <Button size="sm" variant="secondary" disabled={!name.trim() || name.trim() === item.label}
+          onClick={() => edit.propose({ kind: 'rename_location', item_id: item.id, name: name.trim() })}>
+          {tr('mapRename')}
+        </Button>
+      </div>
+    </div>
+  );
+}
+
 const fmtWhen = (iso) => (iso ? new Date(iso).toLocaleString([], { dateStyle: 'short', timeStyle: 'short' }) : '');
 
 // One line per change, in the reader's language.
@@ -463,6 +508,8 @@ function describe(c, tr) {
     const from = m.before.zone || '—', to = m.after.zone || '—';
     return `${thing(m.kind, m.label)}: ${from === to ? tr('mapChgPlace').replace('{zone}', to) : `${from} → ${to}`}`;
   }
+  if (c.kind === 'rename_zone') return tr('mapChgRenameZone').replace('{from}', p.before).replace('{to}', p.after);
+  if (c.kind === 'rename_location') return tr('mapChgRenameLoc').replace('{from}', p.before).replace('{to}', p.after);
   if (c.kind === 'device_move') return `${p.device}: ${p.before.location || tr('mapNoLocation')} → ${p.after.location}`;
   if (c.kind === 'create_location') {
     return tr('mapChgCreate').replace('{name}', p.name).replace('{parent}', p.parent || '—')
@@ -470,7 +517,7 @@ function describe(c, tr) {
   }
   return `${thing(p.kind, p.before.label)}: ${p.after.location_id ? `→ ${p.after.label}` : tr('mapChgUnlink')}`;
 }
-const writesNetbox = (c) => c.kind === 'device_move' || c.kind === 'create_location';
+const writesNetbox = (c) => ['device_move', 'create_location', 'rename_location'].includes(c.kind);
 
 function ChangeLine({ c, children, lead }) {
   const { t: tr } = useLang();
