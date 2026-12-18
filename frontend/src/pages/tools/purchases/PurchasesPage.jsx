@@ -11,6 +11,7 @@ import PaymentsTab from './PaymentsTab';
 import VendorsTab from './VendorsTab';
 import SettingsTab from './SettingsTab';
 import InvoiceBulk, { queuedCount } from './InvoiceBulk';
+import { loadPurchaseLookups } from './InvoiceScreen';
 
 // Day-to-day views are tabs; Settings (categories, budgets, cards) is set up
 // once and lives behind the gear in the header.
@@ -77,14 +78,8 @@ export default function PurchasesPage({ subPath, navigate }) {
   });
   const setCur = (c) => { setCurState(c); try { localStorage.setItem('purchasesCurrency', c); } catch { /* private mode */ } };
 
-  const loadLookups = useCallback(() => Promise.all([
-    api('/purchases/meta'), api('/purchases/departments'), api('/purchases/cards'), api('/users/'),
-    api('/purchases/vendors'),
-  ]).then(([meta, departments, cards, users, vendors]) => setLookups({
-    meta, departments, cards, vendors: vendors || [],
-    users: (users || []).filter(u => u.is_active !== false && ['admin', 'manager', 'engineer'].includes(u.role))
-      .sort((a, b) => (a.display_name || a.username).localeCompare(b.display_name || b.username)),
-  })).catch(err => setToast({ message: err.message, type: 'error' })), []);
+  const loadLookups = useCallback(() => loadPurchaseLookups().then(setLookups)
+    .catch(err => setToast({ message: err.message, type: 'error' })), []);
 
   useEffect(() => { loadLookups(); }, [loadLookups]);
   // Invoices left unsaved in this browser's queue (re-counted when leaving the queue).

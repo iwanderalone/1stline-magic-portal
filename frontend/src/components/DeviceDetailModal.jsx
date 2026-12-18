@@ -32,7 +32,7 @@ function Section({ title, children }) {
 }
 
 /** Read view for a NetBox device: spec, procurement record, and who holds it. */
-export default function DeviceDetailModal({ deviceId, onClose, onEdit, canEdit }) {
+export default function DeviceDetailModal({ deviceId, onClose, onEdit, onDispose, canEdit }) {
   const { t: tr } = useLang();
   const [device, setDevice] = useState(null);
   const [holders, setHolders] = useState([]);
@@ -154,6 +154,9 @@ export default function DeviceDetailModal({ deviceId, onClose, onEdit, canEdit }
 
           <div style={{ display: 'flex', gap: 8, justifyContent: 'flex-end' }}>
             <Button variant="ghost" onClick={onClose}>{tr('cancel')}</Button>
+            {canEdit && onDispose && device.status?.name !== 'failed' && (
+              <Button variant="ghost" onClick={() => onDispose(device)}>{tr('dspDispose')}</Button>
+            )}
             {canEdit && <Button onClick={() => onEdit(device)}>{tr('invEdit')}</Button>}
           </div>
         </div>

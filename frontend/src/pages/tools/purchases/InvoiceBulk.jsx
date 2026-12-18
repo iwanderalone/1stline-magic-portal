@@ -99,7 +99,7 @@ function judge(parsed, subs, meta) {
   return { ready: !why.length, why: [...new Set(why)], splits: rows };
 }
 
-export default function InvoiceBulk({ lookups, navigate, onCancel, onDone, onToast }) {
+export default function InvoiceBulk({ lookups, navigate, onCancel, onDone, onToast, backLabel }) {
   const { t: tr, lang } = useLang();
   const [subs, setSubs] = useState(null);
   // { id, file, state, parsed, error, paymentIds, merged }
@@ -232,7 +232,7 @@ export default function InvoiceBulk({ lookups, navigate, onCancel, onDone, onToa
     return (
       <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
         <div><Button size="sm" variant="ghost" icon="chevronLeft" onClick={backToList}>{tr(items.length > 1 ? 'bulkBack' : 'bulkBackDrop')}</Button></div>
-        <InvoiceIntake key={it.id} lookups={lookups} navigate={navigate} onToast={onToast}
+        <InvoiceIntake key={it.id} lookups={lookups} navigate={navigate} onToast={onToast} backLabel={backLabel}
           initial={{ file: it.file, parsed: it.parsed }}
           onDone={() => { patch(it.id, { state: 'saved', paymentIds: [], merged: 0 }); onDone?.(); }}
           onCancel={items.length > 1 ? backToList : onCancel} />
@@ -276,7 +276,7 @@ export default function InvoiceBulk({ lookups, navigate, onCancel, onDone, onToa
             <Button variant="primary" icon="check" disabled={!ready.length || saving || reading} onClick={saveReady}>
               {tr('bulkSaveReady').replace('{n}', ready.length)}
             </Button>
-            <Button variant="ghost" onClick={onCancel}>{tr('inBackToPayments')}</Button>
+            <Button variant="ghost" onClick={onCancel}>{backLabel || tr('inBackToPayments')}</Button>
             <span style={{ fontSize: 12, color: 'var(--text-muted)' }}>
               {reading ? tr('bulkStillReading') : ready.length ? tr('bulkSaveHint') : ''}
             </span>

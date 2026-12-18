@@ -147,7 +147,7 @@ const sameVendor = (supplier, s) => {
 // `initial` = { file, parsed } handed over by the bulk queue: the form opens
 // already filled, without reading the file a second time.
 // `onMany(files)` = several files were picked at once: the caller switches to the bulk queue.
-export default function InvoiceIntake({ lookups, navigate, onCancel, onDone, onToast, initial, onMany }) {
+export default function InvoiceIntake({ lookups, navigate, onCancel, onDone, onToast, initial, onMany, backLabel }) {
   const { t: tr, lang } = useLang();
   const L = useLabels();
   const [nb, setNb] = useState(null);           // NetBox lookups
@@ -397,7 +397,7 @@ export default function InvoiceIntake({ lookups, navigate, onCancel, onDone, onT
               {tr('inToHandover')}
             </Button>
           )}
-          <Button onClick={onCancel}>{tr('inBackToPayments')}</Button>
+          <Button onClick={onCancel}>{backLabel || tr('inBackToPayments')}</Button>
         </div>
       </div>
     );
