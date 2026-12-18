@@ -3,12 +3,14 @@ from typing import Literal, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Response
 from pydantic import BaseModel, Field
+from sqlalchemy import desc, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.database import get_db
 from app.core.deps import get_current_user, get_or_404, require_admin, require_admin_or_manager
-from app.models.models import OfficeMapItem, User
+from app.models.models import OfficeMapChange, OfficeMapItem, User
 from app.services import netbox_service as nbs
+from app.services import office_map_changes as omc
 from app.services import office_map_service as oms
 from app.services.audit import log_action
 
@@ -67,6 +69,69 @@ async def patch_item(item_id: int, body: MapItemPatch, db: AsyncSession = Depend
                      user: User = Depends(require_admin_or_manager)):
     item = await get_or_404(db, OfficeMapItem, item_id)
     return await oms.update_item(db, item, body.model_dump(exclude_unset=True))
+
+
+class ChangeProposal(BaseModel):
+    kind: Literal["layout", "device_move", "bind", "create_location"]
+    placements: Optional[list[dict]] = None     # layout: [{item_id, zone, row, col}]
+    moved: Optional[int] = None                 # layout: the item that was dragged
+    device_id: Optional[int] = None             # device_move
+    location_id: Optional[int] = None           # device_move target / bind target (null = unlink)
+    item_id: Optional[int] = None               # bind / create_location
+    name: Optional[str] = Field(None, max_length=100)   # create_location
+
+
+class ChangeDecision(BaseModel):
+    ids: list[int] = Field(..., min_length=1, max_length=500)
+    approve: bool
+
+
+@router.get("/changes", summary="Pending changes, or the change log")
+async def list_changes(
+    status: Literal["pending", "log"] = "pending",
+    limit: int = 200,
+    db: AsyncSession = Depends(get_db),
+    _: User = Depends(get_current_user),
+):
+    stmt = select(OfficeMapChange)
+    stmt = (stmt.where(OfficeMapChange.status == "pending").order_by(OfficeMapChange.id) if status == "pending"
+            else stmt.where(OfficeMapChange.status != "pending").order_by(desc(OfficeMapChange.decided_at)).limit(min(limit, 500)))
+    return [omc.change_out(c) for c in (await db.execute(stmt)).scalars()]
+
+
+@router.post("/changes", summary="Propose a change — nothing is written until it is approved")
+async def propose_change(body: ChangeProposal, db: AsyncSession = Depends(get_db),
+                         user: User = Depends(require_admin_or_manager)):
+    try:
+        change = await omc.propose(db, user, body.model_dump(exclude_unset=True))
+    except nbs.NetboxError as exc:
+        raise _netbox_error(exc) from exc
+    await db.commit()
+    return omc.change_out(change) if change else None
+
+
+@router.post("/changes/decide", summary="Approve (apply) or reject pending changes")
+async def decide_changes(body: ChangeDecision, db: AsyncSession = Depends(get_db),
+                         user: User = Depends(require_admin_or_manager)):
+    changes = await omc.decide(db, user, body.ids, body.approve)
+    if changes:
+        applied = sum(c.status == "applied" for c in changes)
+        failed = sum(c.status == "failed" for c in changes)
+        await log_action(db, user, "office_map_changes",
+                         (f"Approved {len(changes)} map change(s): {applied} applied, {failed} failed"
+                          if body.approve else f"Rejected {len(changes)} map change(s)")
+                         + f" (#{', #'.join(str(c.id) for c in changes)})")
+    await db.commit()
+    return [omc.change_out(c) for c in changes]
+
+
+@router.post("/changes/{change_id}/revert", summary="Propose undoing an applied change")
+async def revert_change(change_id: int, db: AsyncSession = Depends(get_db),
+                        user: User = Depends(require_admin_or_manager)):
+    change = await get_or_404(db, OfficeMapChange, change_id)
+    rev = await omc.propose_revert(db, user, change)
+    await db.commit()
+    return omc.change_out(rev)
 
 
 @router.post("/import")

@@ -4,7 +4,8 @@
 //
 // A cell sits on a CSS grid (row, col, optional span) and holds sections side
 // by side. A section is a zone name (every item the import gave that zone) or
-// {items: [labels], title} for desks that stand on their own. A section that
+// {zone, items: [labels]} for desks of that zone that stand on their own
+// (a desk dragged to another group leaves it, as its zone changes). A section that
 // contains a room is drawn as that room's walls around its desks.
 // Items no layout names still show, in a row at the bottom.
 
@@ -17,12 +18,12 @@ export const LAYOUTS = {
     cells: [
       { row: 1, col: 1, sections: ['Accountants'] },
       { row: 1, col: 2, sections: ['Strategy Director'] },
-      { row: 2, col: 1, sections: [{ items: ['desk-88', 'desk-09'] }] },
+      { row: 2, col: 1, sections: [{ zone: 'Open space', items: ['desk-88', 'desk-09'] }] },
       { row: 2, col: 2, sections: ['Chief Financial Officer'] },
       { row: 3, col: 1, sections: ['Marketing and GR'] },
       { row: 3, col: 2, sections: ['Legal'] },
       { row: 4, col: 1, sections: ['Office managers'] },
-      { row: 5, col: 1, sections: [{ items: ['desk-52'] }] },
+      { row: 5, col: 1, sections: [{ zone: 'Open space', items: ['desk-52'] }] },
       { row: 6, col: 1, sections: ['Africa Desk'] },
       { row: 7, col: 1, sections: ['Middle East & Northern Africa (MENA)'] },
       { row: 7, col: 2, sections: ['Server rack'] },
@@ -30,7 +31,7 @@ export const LAYOUTS = {
       { row: 8, col: 1, sections: ['MENA outputs'] },
       {
         row: 9, col: 1, span: 3,
-        sections: [{ items: ['desk-51'] }, 'Not linked yet', 'Desks 30–33', 'Desks 34–37',
+        sections: [{ zone: 'Open space', items: ['desk-51'] }, 'Not linked yet', 'Desks 30–33', 'Desks 34–37',
           'International Output Editors & Video Journalists (OE & VJ)', 'Desk News Organiser & Intake', 'Verification'],
       },
     ],
