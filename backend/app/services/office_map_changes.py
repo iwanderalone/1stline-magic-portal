@@ -19,13 +19,13 @@ from fastapi import HTTPException
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.models.models import OfficeMapChange, OfficeMapItem, User, utcnow
+from app.models.models import OfficeMapArea, OfficeMapChange, OfficeMapItem, User, utcnow
 from app.services import netbox_service as nbs
 from app.services import office_map_service as oms
 
 logger = logging.getLogger(__name__)
 
-KINDS = ("layout", "device_move", "bind", "create_location")
+KINDS = ("layout", "device_move", "bind", "create_location", "rename_zone", "rename_location")
 
 
 def change_out(c: OfficeMapChange) -> dict:
@@ -82,6 +82,10 @@ async def propose(db: AsyncSession, user: User, body: dict) -> Optional[OfficeMa
         return await _propose_device_move(db, user, body)
     if kind in ("bind", "create_location"):
         return await _propose_bind(db, user, body, kind)
+    if kind == "rename_zone":
+        return await _propose_rename_zone(db, user, body)
+    if kind == "rename_location":
+        return await _propose_rename_location(db, user, body)
     raise HTTPException(status_code=422, detail=f"Unknown change kind: {kind}")
 
 
@@ -169,6 +173,51 @@ async def _propose_bind(db: AsyncSession, user: User, body: dict, kind: str) -> 
     return change
 
 
+async def _propose_rename_zone(db: AsyncSession, user: User, body: dict) -> Optional[OfficeMapChange]:
+    area = await db.get(OfficeMapArea, int(body.get("area_id") or 0))
+    zone, title = (body.get("zone") or "").strip(), (body.get("title") or "").strip()[:100]
+    if area is None or not zone or not title:
+        raise HTTPException(status_code=422, detail="area_id, zone and title are required")
+    has = (await db.execute(select(OfficeMapItem.id).where(
+        OfficeMapItem.area_id == area.id, OfficeMapItem.zone == zone).limit(1))).first()
+    if not has:
+        raise HTTPException(status_code=404, detail=f"No group {zone} on this plan")
+    before = json.loads(area.zone_titles or "{}").get(zone) or zone
+    for old in await _pending(db, "rename_zone"):
+        p = json.loads(old.payload)
+        if old.area_id == area.id and p["zone"] == zone:
+            await db.delete(old)
+    if title == before:
+        return None
+    change = OfficeMapChange(kind="rename_zone", area_id=area.id, proposed_by=user.username,
+                             payload=json.dumps({"zone": zone, "before": before, "after": title}))
+    db.add(change)
+    return change
+
+
+async def _propose_rename_location(db: AsyncSession, user: User, body: dict) -> Optional[OfficeMapChange]:
+    item = await db.get(OfficeMapItem, int(body.get("item_id") or 0))
+    name = (body.get("name") or "").strip()
+    if item is None or not item.netbox_location_id:
+        raise HTTPException(status_code=422, detail="Only an item linked to NetBox can be renamed there")
+    if not name or len(name) > 100:
+        raise HTTPException(status_code=422, detail="Give the new name")
+    loc = await _location(item.netbox_location_id)
+    for old in await _pending(db, "rename_location"):
+        if json.loads(old.payload)["item_id"] == item.id:
+            await db.delete(old)
+    if name == loc["name"]:
+        return None
+    clash = (await nbs._request("GET", nbs.LOCATIONS_PATH, params={"name": name})).json()["results"]
+    if any(c["id"] != loc["id"] for c in clash):
+        raise HTTPException(status_code=409, detail=f"NetBox already has a location named {name}")
+    change = OfficeMapChange(kind="rename_location", area_id=item.area_id, proposed_by=user.username,
+                             payload=json.dumps({"item_id": item.id, "kind": item.kind, "location_id": loc["id"],
+                                                 "before": loc["name"], "after": name}))
+    db.add(change)
+    return change
+
+
 async def _sibling_parent(db: AsyncSession, item: OfficeMapItem) -> dict:
     """A new location goes where the plan's other locations are (same parent and site)."""
     sibling = (await db.execute(select(OfficeMapItem).where(
@@ -189,6 +238,8 @@ async def propose_revert(db: AsyncSession, user: User, change: OfficeMapChange) 
     if change.kind == "layout":
         moves = [{**m, "before": m["after"], "after": m["before"]} for m in p["moves"]]
         payload, kind = {"moved": p.get("moved"), "moves": moves}, "layout"
+    elif change.kind in ("rename_zone", "rename_location"):
+        payload, kind = {**p, "before": p["after"], "after": p["before"]}, change.kind
     elif change.kind == "device_move":
         payload, kind = {**p, "before": p["after"], "after": p["before"]}, "device_move"
         if not p["before"]["location_id"]:
@@ -238,6 +289,28 @@ async def _apply(db: AsyncSession, c: OfficeMapChange) -> None:
             if it is None:
                 continue
             it.zone, it.grid_row, it.grid_col = m["after"]["zone"], m["after"]["row"], m["after"]["col"]
+        return
+
+    if c.kind == "rename_zone":
+        area = await db.get(OfficeMapArea, c.area_id)
+        if area is None:
+            raise ValueError("The plan is gone")
+        titles = json.loads(area.zone_titles or "{}")
+        if p["after"] == p["zone"]:
+            titles.pop(p["zone"], None)
+        else:
+            titles[p["zone"]] = p["after"]
+        area.zone_titles = json.dumps(titles, ensure_ascii=False)
+        return
+
+    if c.kind == "rename_location":
+        loc = await _location(p["location_id"])
+        if loc["name"] != p["before"]:
+            raise ValueError(f"The location was renamed meanwhile — it is now {loc['name']}; propose again")
+        await nbs._request("PATCH", f"{nbs.LOCATIONS_PATH}{p['location_id']}/", json={"name": p["after"]})
+        item = await db.get(OfficeMapItem, p["item_id"])
+        if item is not None and item.netbox_location_id == p["location_id"]:
+            item.label = p["after"]
         return
 
     if c.kind == "device_move":

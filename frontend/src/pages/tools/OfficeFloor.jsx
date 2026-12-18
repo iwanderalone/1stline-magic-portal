@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { useLang } from '../../components/LangContext';
 import { GLYPHS, KIT_SLOTS } from './deviceKit';
 import { LAYOUTS } from './officeLayouts';
+import { Icon } from '../../components/Icons';
 
 // The office as it stands, squeezed: groups of desks placed where they are on
 // the floor (officeLayouts.js), rooms drawn as walls around their desks, the
@@ -74,6 +75,8 @@ export function tidyGrid(items) {
 // lands in a last row, one section per zone.
 export function buildFloor(area) {
   const spec = LAYOUTS[area.slug] || { cols: 1, cells: [] };
+  const titles = area.zone_titles || {};
+  const titleOf = (z) => titles[z] || z;
   const byLabel = new Map(area.items.filter(i => i.label).map(i => [i.label.toLowerCase(), i]));
   const claimed = new Set();
   const ownItems = (s) => s.items.map(l => byLabel.get(l.toLowerCase()))
@@ -100,7 +103,7 @@ export function buildFloor(area) {
     ...c,
     sections: c.sections.map((s, n) => (typeof s === 'object'
       ? section(`${c.row}.${c.col}.${n}`, s.title || null, ownItems(s), null)
-      : section(s, s, take(i => i.zone === s), s)))
+      : section(s, titleOf(s), take(i => i.zone === s), s)))
       .filter(s => s.tiles.length || s.room),
   }));
 
@@ -115,7 +118,7 @@ export function buildFloor(area) {
     const lastRow = Math.max(0, ...cells.map(c => c.row)) + 1;
     cells.push({
       row: lastRow, col: 1, span: spec.cols,
-      sections: [...zones].map(([z, items]) => section(`rest:${z}`, z || null, items, z || null)),
+      sections: [...zones].map(([z, items]) => section(`rest:${z}`, z ? titleOf(z) : null, items, z || null)),
     });
   }
   return { cols: spec.cols, cells };
@@ -147,7 +150,7 @@ export function dropPlacements(floor, itemId, target, row, col) {
 }
 
 // ed (edit mode, admins/managers): {drag, setDrag, onDropTile(section, row, col),
-// onDropDevice(item), pending: Set of item ids a pending change touches}.
+// onDropDevice(item), onRenameZone(zone, title), pending: Set of item ids a pending change touches}.
 export default function OfficeFloor({ area, occ, kits, matches, selectedId, onSelect, ed = null }) {
   const { t: tr } = useLang();
   const floor = useMemo(() => buildFloor(area), [area]);
@@ -184,7 +187,7 @@ export default function OfficeFloor({ area, occ, kits, matches, selectedId, onSe
   }
 
   return (
-    <div style={{ overflowX: 'auto', paddingBottom: 4, display: 'flex', flexDirection: 'column', gap: 14 }}>
+    <div style={{ overflowX: 'auto', paddingBottom: 4, display: 'flex', flexDirection: 'column', gap: 14, userSelect: ed ? 'none' : undefined }}>
       {blocks.map((b, n) => (b.full ? cell(b.cells[0], {}) : (
         <div key={n} style={{
           display: 'grid', gridTemplateColumns: `repeat(${floor.cols}, max-content)`, gap: 14,
@@ -203,6 +206,7 @@ const isDrag = (ed, type) => ed?.drag?.type === type;
 function Section({ s, occ, kits, matches, selectedId, onSelect, markFirst, tr, ed }) {
   const { room } = s;
   const title = s.title === 'Not linked yet' ? tr('mapNotLinkedGroup') : s.title;
+  const [renaming, setRenaming] = useState(null);   // the title being typed
   // While a desk is dragged, a droppable group shows its free cells plus one
   // more row and column to grow into.
   const slots = isDrag(ed, 'item') && s.zone;
@@ -259,6 +263,26 @@ function Section({ s, occ, kits, matches, selectedId, onSelect, markFirst, tr, e
     </div>
   );
 
+  const commitRename = () => {
+    const v = (renaming || '').trim();
+    setRenaming(null);
+    if (v && v !== (s.title || '')) ed.onRenameZone(s.zone, v);
+  };
+  const renameBox = renaming !== null && (
+    <input autoFocus value={renaming} onChange={e => setRenaming(e.target.value)}
+      onKeyDown={(e) => { if (e.key === 'Enter') commitRename(); if (e.key === 'Escape') setRenaming(null); }}
+      onBlur={commitRename} onClick={e => e.stopPropagation()}
+      style={{
+        fontSize: 13, fontWeight: 600, padding: '2px 6px', borderRadius: 4, border: '1px solid var(--accent)',
+        background: 'var(--surface-alt)', color: 'var(--text)', fontFamily: 'inherit', width: '100%', boxSizing: 'border-box',
+      }} />
+  );
+  const pencil = ed && s.zone && renaming === null && (
+    <button title={tr('mapRenameGroup')} onClick={(e) => { e.stopPropagation(); setRenaming(s.title || ''); }} style={{
+      border: 'none', background: 'none', padding: 2, cursor: 'pointer', color: 'var(--text-muted)', display: 'inline-flex', flexShrink: 0,
+    }}><Icon name="edit" size={12} /></button>
+  );
+
   return (
     <section style={{
       // A room has walls; an open-space group is just a patch of floor.
@@ -270,13 +294,18 @@ function Section({ s, occ, kits, matches, selectedId, onSelect, markFirst, tr, e
       display: 'flex', flexDirection: 'column', gap: 8, boxSizing: 'border-box',
       opacity: dimAll ? 0.35 : 1, transition: 'opacity var(--dur-fast) ease',
     }}>
+      {renameBox || (
+      <div style={{ display: 'flex', gap: 4, alignItems: 'flex-start' }}>
       {room ? (
         <DropButton innerRef={markFirst(room.id)} onClick={() => onSelect(room.id)} accept={roomDrop}
           onDrop={() => ed.onDropDevice(room)} style={{
             border: 'none', background: 'none', padding: 0, margin: 0, textAlign: 'left', cursor: 'pointer',
-            color: 'var(--text)', fontFamily: 'inherit', minWidth: '100%', borderRadius: 4,
+            color: 'var(--text)', fontFamily: 'inherit', flex: 1, borderRadius: 4,
           }}>{header}</DropButton>
-      ) : <div style={{ minWidth: '100%' }}>{header}</div>}
+      ) : <div style={{ flex: 1 }}>{header}</div>}
+      {pencil}
+      </div>
+      )}
       {grid}
     </section>
   );

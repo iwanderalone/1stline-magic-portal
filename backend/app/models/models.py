@@ -940,6 +940,7 @@ class OfficeMapArea(Base):
     walls      = Column(Text, nullable=False, default="[]")  # JSON [[x, y, w, h], ...]
     labels     = Column(Text, nullable=False, default="[]")  # JSON [{text, x, y}]  (x, y = centre)
     zones      = Column(Text, nullable=False, default="[]")  # JSON [{x, y, w, h}]  rounded outlines
+    zone_titles = Column(Text, nullable=False, default="{}")  # JSON {zone: title shown} — renamed on the map
     updated_at = Column(DateTime(timezone=True), default=utcnow, onupdate=utcnow, nullable=False)
 
     items = relationship("OfficeMapItem", back_populates="area", cascade="all, delete-orphan")
@@ -978,7 +979,9 @@ class OfficeMapChange(Base):
       layout       — desks placed in a group's grid (portal only);
       device_move  — a device's NetBox location;
       bind         — a map item tied to an existing NetBox location (portal only);
-      create_location — a new NetBox location, then the item tied to it.
+      create_location — a new NetBox location, then the item tied to it;
+      rename_zone  — the title a group shows on the map (portal only);
+      rename_location — a NetBox location's name.
     `payload` holds both sides ({before, after, ...}) so a change can be undone."""
     __tablename__ = "office_map_changes"
 

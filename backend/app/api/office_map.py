@@ -72,13 +72,16 @@ async def patch_item(item_id: int, body: MapItemPatch, db: AsyncSession = Depend
 
 
 class ChangeProposal(BaseModel):
-    kind: Literal["layout", "device_move", "bind", "create_location"]
+    kind: Literal["layout", "device_move", "bind", "create_location", "rename_zone", "rename_location"]
     placements: Optional[list[dict]] = None     # layout: [{item_id, zone, row, col}]
     moved: Optional[int] = None                 # layout: the item that was dragged
     device_id: Optional[int] = None             # device_move
     location_id: Optional[int] = None           # device_move target / bind target (null = unlink)
     item_id: Optional[int] = None               # bind / create_location
-    name: Optional[str] = Field(None, max_length=100)   # create_location
+    name: Optional[str] = Field(None, max_length=100)   # create_location / rename_location
+    area_id: Optional[int] = None               # rename_zone
+    zone: Optional[str] = Field(None, max_length=100)
+    title: Optional[str] = Field(None, max_length=100)
 
 
 class ChangeDecision(BaseModel):

@@ -49,6 +49,7 @@ async def get_map(db: AsyncSession) -> list[dict]:
         "walls": json.loads(a.walls or "[]"),
         "labels": json.loads(a.labels or "[]"),
         "zones": json.loads(a.zones or "[]"),
+        "zone_titles": json.loads(a.zone_titles or "{}"),
         "items": [_item_out(i) for i in sorted(a.items, key=lambda i: i.id)],
     } for a in areas]
 
@@ -63,6 +64,8 @@ def _device_out(raw: dict) -> dict:
         "asset_tag": raw.get("asset_tag"),
         "serial": raw.get("serial"),
         "status": (raw.get("status") or {}).get("value"),
+        "rack": (raw.get("rack") or {}).get("name"),
+        "position": raw.get("position"),
     }
 
 
