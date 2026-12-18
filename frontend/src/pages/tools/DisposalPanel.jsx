@@ -16,6 +16,9 @@ const ASSET_KEYS = ['asset_name', 'asset_tag', 'serial', 'category', 'manufactur
   'invoice_no', 'supplier', 'date_acquired', 'purchase_cost'];
 // The form prints in Helvetica: Latin-1 / Windows-1252 only.
 const LATIN = /^[\u0000-ÿ–—‘’“”…€]*$/;
+// Past this the PDF field cannot hold the text even at its smallest size.
+const MAX_LEN = 48;
+const tooLong = (v) => (v || '').length > MAX_LEN;
 
 function todayLocal() {
   const d = new Date();
@@ -155,6 +158,7 @@ function AssetCard({ device, prefill, values, onChange }) {
   const v = { ...prefill.asset, ...values };
   const bad = ASSET_KEYS.filter(k => !LATIN.test(v[k] || ''));
   const blank = ['invoice_no', 'supplier', 'date_acquired', 'purchase_cost'].filter(k => !v[k]);
+  const long = ASSET_KEYS.filter(k => tooLong(v[k]));
   return (
     <div style={{ padding: '9px 11px', display: 'flex', flexDirection: 'column', gap: 6 }}>
       <div style={{ display: 'flex', gap: 10, alignItems: 'baseline', flexWrap: 'wrap' }}>
@@ -172,12 +176,14 @@ function AssetCard({ device, prefill, values, onChange }) {
         <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>{tr('dspBlank')}: {blank.map(k => tr(`dspF_${k}`)).join(', ')}</div>
       )}
       {bad.length > 0 && <div style={{ fontSize: 12, color: 'var(--warning)' }}>{tr('dspLatin')}: {bad.map(k => tr(`dspF_${k}`)).join(', ')}</div>}
+      {long.length > 0 && <div style={{ fontSize: 12, color: 'var(--warning)' }}>{tr('dspTooLong').replace('{n}', MAX_LEN)}: {long.map(k => tr(`dspF_${k}`)).join(', ')}</div>}
       {open && (
         <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(200px, 1fr))', gap: 8 }}>
           {ASSET_KEYS.map(k => (
             <label key={k} style={{ display: 'flex', flexDirection: 'column', gap: 3 }}>
               <span style={{ fontSize: 11, color: 'var(--text-muted)' }}>{tr(`dspF_${k}`)}</span>
-              <input style={CTL} value={v[k] || ''} onChange={e => onChange({ ...values, [k]: e.target.value })} />
+              <input style={{ ...CTL, borderColor: tooLong(v[k]) || !LATIN.test(v[k] || '') ? 'var(--warning)' : 'var(--border)' }}
+                value={v[k] || ''} onChange={e => onChange({ ...values, [k]: e.target.value })} />
             </label>
           ))}
         </div>
@@ -231,7 +237,10 @@ export default function DisposalPanel({ subPath, user }) {
 
   const blocked = picked.some(d => prefills[d.id]?.open_ref_no);
   const textOk = [reasonOther, methodOther, custodian, custodianDept].every(s => LATIN.test(s))
-    && picked.every(d => ASSET_KEYS.every(k => LATIN.test(({ ...prefills[d.id]?.asset, ...edits[d.id] })[k] || '')));
+    && picked.every(d => ASSET_KEYS.every(k => {
+      const v = ({ ...prefills[d.id]?.asset, ...edits[d.id] })[k] || '';
+      return LATIN.test(v) && !tooLong(v);
+    }));
   const ready = picked.length > 0 && picked.every(d => prefills[d.id]) && !blocked && textOk
     && (reason || reasonOther.trim()) && (method || methodOther.trim()) && custodian.trim();
 
@@ -318,7 +327,7 @@ export default function DisposalPanel({ subPath, user }) {
           <input style={CTL} value={custodianDept} onChange={e => setCustodianDept(e.target.value)} placeholder={tr('dspCustodianDept')} />
         </div>
       ))}
-      {!textOk && <div style={{ fontSize: 12, color: 'var(--warning)' }}>{tr('dspLatinHint')}</div>}
+      {!textOk && <div style={{ fontSize: 12, color: 'var(--warning)' }}>{tr('dspFixHint')}</div>}
 
       <div style={{ display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap' }}>
         <Button variant="primary" icon="fileText" disabled={!ready || saving} onClick={submit}>

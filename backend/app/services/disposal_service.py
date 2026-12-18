@@ -17,7 +17,7 @@ from pathlib import Path
 from typing import Optional
 
 from pypdf import PdfReader, PdfWriter
-from pypdf.generic import BooleanObject, NameObject
+from pypdf.generic import NameObject, TextStringObject
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -117,6 +117,29 @@ def asset_info(device) -> dict:
     }
 
 
+# Helvetica advance widths (per 1000 em) — enough to shrink a long value
+# into its field instead of letting the viewer clip it.
+_NARROW = set("ijlI.,:;'|!()[]{} -/")
+_WIDE = set("MWmw@%")
+MIN_FONT, MAX_FONT = 5.5, 9.0
+
+
+def _text_width(text: str, size: float) -> float:
+    total = 0
+    for c in text:
+        total += 278 if c in _NARROW else 889 if c in _WIDE else 667 if c.isupper() else 556
+    return total * size / 1000
+
+
+def fit_size(text: str, field_width: float) -> float:
+    """The largest size ≤ 9 pt at which `text` fits; MIN_FONT if nothing does."""
+    room = field_width - 4                       # the field's own padding
+    size = MAX_FONT
+    while size > MIN_FONT and _text_width(text, size) > room:
+        size -= 0.5
+    return size
+
+
 def fill_pdf(form: dict) -> bytes:
     """The template with `form` written into its fields. pypdf draws the text
     appearances itself; NeedAppearances stays off, because viewers that
@@ -138,6 +161,11 @@ def fill_pdf(form: dict) -> bytes:
             mk = w.get("/MK")
             if w.get("/FT") == "/Tx" and mk is not None and "/BC" in mk:
                 del mk["/BC"]
+            value = values.get(w.get("/T"))
+            if w.get("/FT") == "/Tx" and value:
+                x0, _, x1, _ = (float(v) for v in w["/Rect"])
+                size = fit_size(value, x1 - x0)
+                w[NameObject("/DA")] = TextStringObject(f"/Helv {size:g} Tf 0 0 0 rg")
         writer.update_page_form_field_values(page, values, auto_regenerate=False)
     writer.set_need_appearances_writer(False)
     buf = io.BytesIO()

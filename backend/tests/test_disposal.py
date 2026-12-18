@@ -69,3 +69,11 @@ def test_unknown_asset_field_rejected():
     with pytest.raises(ValueError):
         api.DisposalCreate(device_id=1, asset={"price": "1"})
     assert api.DisposalCreate(device_id=1, reason="eol", asset={"serial": " X1 "}).asset == {"serial": "X1"}
+
+
+def test_long_values_shrink_to_fit():
+    assert ds.fit_size("Laptop", 162) == ds.MAX_FONT
+    mid = ds.fit_size("MACBOOK NEO 13-INCH (MHFC4) MB-LGL-01", 162)
+    assert ds.MIN_FONT < mid < ds.MAX_FONT
+    assert ds._text_width("MACBOOK NEO 13-INCH (MHFC4) MB-LGL-01", mid) <= 158
+    assert ds.fit_size("X" * 200, 162) == ds.MIN_FONT
